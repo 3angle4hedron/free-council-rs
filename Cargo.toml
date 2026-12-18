@@ -2,7 +2,7 @@
 name = "free-council"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 description = "Daily free LLM model tracker, sign-up page and multi-model council over free-tier providers"
 repository = "https://github.com/hunterlaidlawwork/free-council-rs"
 readme = "README.md"

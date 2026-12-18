@@ -9,7 +9,7 @@
 
 [![Rust](https://img.shields.io/badge/rust-2021-orange?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![CI](https://img.shields.io/github/actions/workflow/status/hunterlaidlawwork/free-council-rs/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/hunterlaidlawwork/free-council-rs/actions/workflows/ci.yml)
-[![license](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square)](#license)
 [![platform](https://img.shields.io/badge/platform-Linux%20x86__64-9aa7b4?style=flat-square&logo=linux&logoColor=white)](#requirements)
 [![Hermes](https://img.shields.io/badge/seats-Hermes%20profiles-8a5cf6?style=flat-square)](https://hermes-agent.nousresearch.com/docs)
 [![free models](https://img.shields.io/badge/models-free%20tier-2ea043?style=flat-square)](https://openrouter.ai)
@@ -390,7 +390,7 @@ and `SHA256SUMS.txt` on `v*` tags.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT OR Apache-2.0 — see [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
 
 README presentation inspired by [@noname-tools/noname](https://github.com/noname-tools/noname). Not affiliated.
 
