@@ -1,0 +1,23 @@
+[package]
+name = "free-council"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Daily free LLM model tracker, sign-up page and multi-model council over free-tier providers"
+repository = "https://github.com/hunterlaidlawwork/free-council-rs"
+readme = "README.md"
+
+[[bin]]
+name = "free-council"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny_http = "0.12"
+ureq = { version = "2.12", features = ["json"] }
+
+[profile.release]
+strip = true
+lto = "thin"

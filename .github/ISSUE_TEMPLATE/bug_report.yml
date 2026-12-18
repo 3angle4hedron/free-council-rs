@@ -1,0 +1,58 @@
+name: Bug report
+description: Something behaves differently from the manual or the README
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste API keys, `.env` contents, tokens from `serve` URLs, or receipt answers you consider private.
+        Redact paths if you do not want them public.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `free-council --version`
+    validations:
+      required: true
+  - type: dropdown
+    id: command
+    attributes:
+      label: Command
+      options:
+        - refresh
+        - daily
+        - serve
+        - seats list
+        - seats sync
+        - council
+        - install.sh
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Exact command, relevant output, and any receipt file (keys redacted)
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS and Rust version
+      placeholder: e.g. Linux x86_64, cargo 1.100.0
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I removed API keys, `.env` contents and private receipt text from this report
+          required: true
+        - label: I am on the latest release or main
+          required: true
