@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "name": "free-council-rs",
+  "tagline": "Today's free LLMs, on your phone, and a council over every free seat.",
+  "what_it_is": "One Rust binary that refreshes free LLM providers and models daily, serves a token-gated phone page that pastes keys into ~/.hermes/.env, pins ready seats as Hermes profiles and runs parallel councils across free seats with receipts.",
+  "why_it_exists": "Free tiers change every week; this keeps current free models, keys and parallel second opinions up to date without paid APIs or fake consensus.",
+  "who_uses_it": [
+    "Hermes profiles and free seat profiles",
+    "researcher-loop-rs planner fallback",
+    "powerkit-android hub buttons",
+    "hermes-tui-rs and audit-agent-rs health checks"
+  ],
+  "inputs": [
+    "OpenRouter :free model list",
+    "curated free-tier provider catalog",
+    "API keys pasted on the token-gated phone page"
+  ],
+  "outputs": [
+    "~/.hermes/free-council/state.json and today.md",
+    "~/.hermes/.env entries (0600)",
+    "free-<provider> Hermes profiles",
+    "council receipts in ~/.hermes/free-council/receipts"
+  ],
+  "interfaces": {
+    "cli": [
+      "free-council refresh",
+      "free-council daily",
+      "free-council serve [--port 8787 --bind 127.0.0.1] [--token TOKEN]",
+      "free-council seats list|sync",
+      "free-council council QUESTION [--context FILE] [--max-seats N] [--timeout SECS]"
+    ],
+    "http": [
+      "http://127.0.0.1:8787/t/<token> (token-gated page)",
+      "POST http://127.0.0.1:8787/t/<token>/key (save a key)",
+      "host unit example: free-council serve --port 37905 --bind 0.0.0.0"
+    ],
+    "plugins": [
+      "agent skill free-council"
+    ]
+  },
+  "health_check": "free-council seats list",
+  "install": "./install.sh",
+  "depends_on": [],
+  "used_by": [
+    "researcher-loop-rs",
+    "powerkit-android",
+    "hermes-tui-rs",
+    "audit-agent-rs"
+  ],
+  "license": "MIT",
+  "repo": "https://github.com/hunterlaidlawwork/free-council-rs"
+}
