@@ -1,7 +1,8 @@
 #!/bin/sh
-# Install free-council: the `free-council` binary (Rust -> ~/.local/bin) and its agent skill
+# Install free-council: the `free-council` binary (Rust -> ~/.local/bin), its Hermes plugin
+# (in-app dashboard + desktop, no standalone app) and its agent skill
 # (-> ~/.agents/skills/autonomous-ai-agents/free-council). Safe to run again; PREFIX overrides
-# ~/.local; SKILLS_DIR overrides the skill directory.
+# ~/.local; SKILLS_DIR overrides the skill directory; HERMES_PLUGIN_HOME overrides ~/.hermes.
 #
 # With Rust (cargo) it builds from this checkout. When cargo is missing or the build fails, it
 # downloads the prebuilt Linux x86_64 binary of this version from the GitHub release and checks
@@ -53,3 +54,29 @@ rm -rf "$skills_dir"
 cp -R "$here/skills/autonomous-ai-agents/free-council" "$skills_dir"
 echo "installed: $prefix/bin/free-council ($version)"
 echo "installed: $skills_dir"
+
+# Hermes plugin — Free Council inside the official Hermes desktop & phone apps.
+hermes_home=${HERMES_PLUGIN_HOME:-$HOME/.hermes}
+plugin_src="$here/hermes"
+if [ -f "$plugin_src/plugin.yaml" ]; then
+  plugin_dst="$hermes_home/plugins/free-council"
+  mkdir -p "$plugin_dst/dashboard/dist" "$plugin_dst/desktop" "$hermes_home/desktop-plugins/free-council"
+  cp "$plugin_src/plugin.yaml" "$plugin_src/__init__.py" "$plugin_dst/"
+  cp "$plugin_src/dashboard/manifest.json" "$plugin_src/dashboard/plugin_api.py" "$plugin_dst/dashboard/"
+  cp "$plugin_src/dashboard/dist/index.js" "$plugin_dst/dashboard/dist/index.js"
+  cp "$plugin_src/desktop/plugin.js" "$plugin_dst/desktop/plugin.js"
+  cp "$plugin_src/desktop/plugin.js" "$hermes_home/desktop-plugins/free-council/plugin.js"
+  for pdir in "$hermes_home"/profiles/*/plugins; do
+    [ -d "$(dirname "$pdir")" ] || continue
+    mkdir -p "$pdir/free-council/dashboard/dist" "$pdir/free-council/desktop"
+    cp "$plugin_src/plugin.yaml" "$plugin_src/__init__.py" "$pdir/free-council/"
+    cp "$plugin_src/dashboard/manifest.json" "$plugin_src/dashboard/plugin_api.py" "$pdir/free-council/dashboard/"
+    cp "$plugin_src/dashboard/dist/index.js" "$pdir/free-council/dashboard/dist/index.js"
+    cp "$plugin_src/desktop/plugin.js" "$pdir/free-council/desktop/plugin.js"
+  done
+  echo "installed plugin: $plugin_dst (+ desktop-plugins/free-council)"
+  if command -v hermes >/dev/null 2>&1; then
+    HERMES_HOME="$hermes_home" hermes plugins enable free-council >/dev/null 2>&1 || true
+  fi
+fi
+echo "next: restart Hermes desktop/gateway to load the in-app Free Council plugin; no standalone app needed."

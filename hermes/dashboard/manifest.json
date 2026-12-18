@@ -1,0 +1,14 @@
+{
+  "name": "free-council",
+  "label": "Free Council",
+  "description": "Free Council inside Hermes: ready and missing free LLM seats, today's free suggestions, key status and receipts",
+  "icon": "Sparkles",
+  "version": "1.0.0",
+  "tab": {
+    "path": "/free-council",
+    "position": "after:lobby"
+  },
+  "slots": [],
+  "entry": "dist/index.js",
+  "api": "plugin_api.py"
+}
