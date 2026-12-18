@@ -1,20 +1,49 @@
-# free-council
+<div align="center">
+
+<pre>
+█▀▀ █▀█ █▀▀ █▀▀ ░ █▀▀ █▀█ █░█ █▄░█ █▀▀ ▀█▀ █░░
+█░░ █▀▄ ██▄ ██▄ ░ █▄▄ █▄█ █▄█ █░▀█ █▄▄ ░█░ █▄▄
+</pre>
 
 **Today's free LLMs, on your phone, and a council over every free seat.**
 
-<br>
+[![Rust](https://img.shields.io/badge/rust-2021-orange?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![CI](https://img.shields.io/github/actions/workflow/status/hunterlaidlawwork/free-council-rs/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/hunterlaidlawwork/free-council-rs/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+[![platform](https://img.shields.io/badge/platform-Linux%20x86__64-9aa7b4?style=flat-square&logo=linux&logoColor=white)](#requirements)
+[![Hermes](https://img.shields.io/badge/seats-Hermes%20profiles-8a5cf6?style=flat-square)](https://hermes-agent.nousresearch.com/docs)
+[![free models](https://img.shields.io/badge/models-free%20tier-2ea043?style=flat-square)](https://openrouter.ai)
+[![version](https://img.shields.io/badge/version-0.1.0-informational?style=flat-square)](https://github.com/hunterlaidlawwork/free-council-rs/releases/latest)
 
-[![ci](https://img.shields.io/github/actions/workflow/status/hunterlaidlawwork/free-council-rs/ci.yml?branch=main&label=ci)](https://github.com/hunterlaidlawwork/free-council-rs/actions/workflows/ci.yml) [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![version 0.1.0](https://img.shields.io/badge/version-0.1.0-informational.svg)](https://github.com/hunterlaidlawwork/free-council-rs/releases/latest)
+<img src="docs/img/header.png" alt="free-council: today's free LLMs, on your phone, straight into your council" width="760">
 
-<p align="center"><img src="docs/img/header.png" alt="free-council: today's free LLMs, on your phone, straight into your council" width="720"></p>
+</div>
+
+---
+
+## About
 
 Free LLM tiers change every week. One provider retires its free plan, another resets its
 daily limit, and a new `:free` model shows up on OpenRouter. Checking all of that by hand,
 then getting the key onto whichever machine runs your agent, is the boring part.
 
-`free-council` is one Rust binary that does it:
+`free-council` is one Rust binary that does it.
+
+### What you get
+
+- **Daily free-model refresh** — `refresh` reads OpenRouter `:free` models and 13 curated free-tier providers, diffs against state, and writes `today.md` with `NEW` markers.
+- **Phone page that accepts keys** — `serve` prints a token URL. Paste a key: it lands in `~/.hermes/.env` (mode 0600), replies `saved PROVIDER_API_KEY ending ...abcd`, never logs the value.
+- **Ready seats** — `seats list` shows providers you can call now (env key present, or keyless OVHcloud answering); `seats sync` pins each ready seat as a Hermes profile.
+- **Parallel council with receipts** — every ready seat is asked on its own thread; 429/404/500/empty falls to the next free model id; every attempt is written to a timestamped receipt.
+- **No fake consensus** — fewer than two answers prints `SINGLE-MODEL`; two or more print a deterministic synthesis (opening sentence per seat + literal-match check), never a model-judged summary.
+
+## Quick start
 
 ```sh
+git clone https://github.com/hunterlaidlawwork/free-council-rs.git
+cd free-council-rs
+./install.sh                  # build, install ~/.local/bin/free-council, copy the skill
+
 free-council refresh          # OpenRouter :free models + 13 verified free-tier providers -> today.md
 free-council serve            # token-gated mobile page: sign-up links + API-key paste form
 free-council seats list       # which providers you can call right now, with their free model ids
@@ -25,6 +54,15 @@ The page saves a pasted key straight into `~/.hermes/.env` with mode 0600, shows
 `saved GOOGLE_API_KEY ending ...abcd`, and never logs or echoes the value. The council asks
 every ready seat in parallel, stores a timestamped receipt, and prints `SINGLE-MODEL` whenever
 fewer than two seats answer — a lone answer is never dressed up as a consensus.
+
+## How it fits the stack
+
+| Tool | What it is | How it plugs in |
+|---|---|---|
+| **free-council-rs** (this repo) | Free LLM tracker, key-paste page and parallel council | `seats sync` writes one Hermes profile per ready seat, key included in the profile's own `.env` (0600) |
+| **[hermes-powerkit](https://github.com/hunterlaidlawwork/hermes-powerkit)** | Hermes setup, rules, skills and profiles | The `.env` keys and Hermes profiles the council reads and writes live in a Hermes install |
+| **[lobby-multiplayer-rs](https://github.com/hunterlaidlawwork/lobby-multiplayer-rs)** | Multiplayer build lobby for Hermes bots | `lobby group ask` can select any synced `free-*` profile as one of its parallel seats |
+| **[littlebit-hermes-rs](https://github.com/hunterlaidlawwork/littlebit-hermes-rs)** | Local skill runtime + hub | Keeps repeat work local when a free tier is rate-limited or not configured |
 
 <p align="center">
   <img src="docs/img/page-top.png" alt="Free Council mobile page: today's suggestions with NEW badges" width="300">
@@ -56,7 +94,7 @@ Providers tracked: 13 (13 new today)
 ## Seats and the council
 
 A **seat** is a provider the binary can call right now: its env var is present in
-`~/.hermes/.env` (or the `eni` profile's `.env` as fallback) and it has a free model id, or
+`~/.hermes/.env` (or a fallback profile's `.env`) and it has a free model id, or
 it is keyless (OVHcloud) and its `/models` endpoint answers.
 
 <p align="center"><img src="docs/img/seats.png" alt="free-council seats list: 3 ready seats of 13 providers" width="720"></p>
@@ -189,6 +227,33 @@ cargo build --release --locked
   until a model id is added to the catalog.
 - The page does not create Hermes profiles; run `free-council seats sync`.
 
+## Requirements
+
+- **Linux x86_64** for the prebuilt binary; source builds need Rust stable on a Unix OS (the key
+  writer uses `std::os::unix` file modes).
+- **Rust stable** with `clippy` and `rustfmt` for source builds; `sh` and `curl` for `install.sh`.
+- **`hermes`** on `PATH` only for `seats sync` and `daily` Signal delivery; `refresh`, `seats list`,
+  `serve` and `council` work without it.
+- Network access to OpenRouter and the curated provider endpoints for `refresh`, `seats` and
+  `council`; a token URL for `serve` (HTTP, keep it on `127.0.0.1` or a trusted LAN).
+- `~/.hermes/.env` is created on first paste if missing.
+
+## Tests
+
+```sh
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo fmt --all --check
+sh -n install.sh
+sh -n examples/demo.sh
+```
+
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs those gates, builds the release
+binary and smoke-checks `--help` for `free-council`, `serve` and `council`;
+[`.github/workflows/audit.yml`](.github/workflows/audit.yml) runs `cargo audit` weekly;
+[`.github/workflows/release.yml`](.github/workflows/release.yml) publishes the Linux x86_64 binary
+and `SHA256SUMS.txt` on `v*` tags.
+
 ## Docs
 
 - [User manual](docs/MANUAL.md)
@@ -200,3 +265,5 @@ cargo build --release --locked
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+README presentation inspired by [@noname-tools/noname](https://github.com/noname-tools/noname). Not affiliated.
