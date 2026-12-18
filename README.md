@@ -23,9 +23,9 @@
 
 ## What this part is
 
-**What:** One Rust binary that refreshes free LLM providers and models daily, serves a token-gated phone page that pastes keys into ~/.hermes/.env, pins ready seats as Hermes profiles and runs parallel councils across free seats with receipts.
+**What:** One Rust binary that refreshes free LLM providers and models daily, serves a token-gated phone page that pastes keys into ~/.hermes/.env, pins ready seats as Hermes profiles and runs parallel councils across free seats with receipts. Council runs can loop until-done on the chair verdict with round/token/time caps and JSON metrics.
 **Why:** Free tiers change every week; this keeps current free models, keys and parallel second opinions up to date without paid APIs or fake consensus.
-**Interfaces:** CLI `free-council refresh`, `free-council daily`, `free-council serve [--port 8787 --bind 127.0.0.1] [--token TOKEN]`, `free-council seats list|sync` ...; HTTP `http://127.0.0.1:8787/t/<token> (token-gated page)`, `POST http://127.0.0.1:8787/t/<token>/key (save a key)`, `host unit example: free-council serve --port 37905 --bind 0.0.0.0`; plugins agent skill free-council
+**Interfaces:** CLI `free-council refresh`, `free-council daily`, `free-council serve [--port 8787 --bind 127.0.0.1] [--token TOKEN]`, `free-council seats list|sync`, `free-council council QUESTION [--context FILE] [--max-seats N] [--timeout SECS]` ...; HTTP `http://127.0.0.1:8787/t/<token> (token-gated page)`, `POST http://127.0.0.1:8787/t/<token>/key (save a key)`, `host unit example: free-council serve --port 37905 --bind 0.0.0.0`; plugins agent skill free-council
 **Health:** `free-council seats list`
 **Depends on:** none · **Used by:** researcher-loop-rs, powerkit-android, hermes-tui-rs, audit-agent-rs · self-description: `stack-part.json`
 

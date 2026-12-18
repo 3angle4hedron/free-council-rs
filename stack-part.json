@@ -2,7 +2,7 @@
   "schema": 1,
   "name": "free-council-rs",
   "tagline": "Today's free LLMs, on your phone, and a council over every free seat.",
-  "what_it_is": "One Rust binary that refreshes free LLM providers and models daily, serves a token-gated phone page that pastes keys into ~/.hermes/.env, pins ready seats as Hermes profiles and runs parallel councils across free seats with receipts.",
+  "what_it_is": "One Rust binary that refreshes free LLM providers and models daily, serves a token-gated phone page that pastes keys into ~/.hermes/.env, pins ready seats as Hermes profiles and runs parallel councils across free seats with receipts. Council runs can loop until-done on the chair verdict with round/token/time caps and JSON metrics.",
   "why_it_exists": "Free tiers change every week; this keeps current free models, keys and parallel second opinions up to date without paid APIs or fake consensus.",
   "who_uses_it": [
     "Hermes profiles and free seat profiles",
@@ -27,7 +27,8 @@
       "free-council daily",
       "free-council serve [--port 8787 --bind 127.0.0.1] [--token TOKEN]",
       "free-council seats list|sync",
-      "free-council council QUESTION [--context FILE] [--max-seats N] [--timeout SECS]"
+      "free-council council QUESTION [--context FILE] [--max-seats N] [--timeout SECS]",
+      "free-council council QUESTION --json --until-done --done TEXT --max-rounds N --budget-tokens N --digest-chars N --max-seconds N"
     ],
     "http": [
       "http://127.0.0.1:8787/t/<token> (token-gated page)",
