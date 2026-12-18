@@ -277,11 +277,26 @@ profile's `.env`, so the key is copied into the profile's own `.env`; receipts a
 ./install.sh
 ```
 
-Builds the release binary with cargo, installs `~/.local/bin/free-council`, and copies
+Builds the release binary with cargo, installs `~/.local/bin/free-council`, copies the in-app
+Hermes plugin into `~/.hermes/plugins/free-council/`, every profile's `plugins/free-council/` and
+`~/.hermes/desktop-plugins/free-council/plugin.js`, enables `free-council`, and copies
 `skills/autonomous-ai-agents/free-council/SKILL.md` to
 `~/.agents/skills/autonomous-ai-agents/free-council`. Without cargo (or if the build fails)
 it downloads the Linux x86_64 binary for this version from the GitHub release and checks it
-against `SHA256SUMS.txt`. `PREFIX` and `SKILLS_DIR` override the destinations.
+against `SHA256SUMS.txt`. `PREFIX`, `SKILLS_DIR` and `HERMES_PLUGIN_HOME` override the
+destinations.
+
+## Hermes plugin (inside the official desktop & phone apps)
+
+No standalone app: the Free Council tab lives inside the official Hermes desktop and phone apps.
+Source is `hermes/` (`plugin.yaml`, `__init__.py.in`, `dashboard/{manifest.json,plugin_api.py.in,dist/index.js}`,
+`desktop/plugin.js`); `install.sh` copies the `.in` templates as `__init__.py` and
+`dashboard/plugin_api.py` into the Hermes plugin dir. `plugin_api.py` runs `free-council seats list` / `free-council daily` via
+argv (no shell) and reads `seats.json` / `state.json` / `today.md`; the UI shows ready seats,
+missing keys, today's digest and receipts. Enable `free-council` in `plugins.enabled` on the root
+and every profile, then restart Hermes so the dashboard plugin list includes it. On the phone,
+enable it under **Settings → Agents → Plugins** in the official Hermes app
+(`ai.nousresearch.hermes.mobile`).
 
 From a checkout:
 
