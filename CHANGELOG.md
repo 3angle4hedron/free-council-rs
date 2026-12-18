@@ -40,7 +40,7 @@ First release. One Rust binary: `free-council`.
   `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'`,
   `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`. Request log redacts the token.
 - **`seats list|sync`** — seats are providers with a key in `~/.hermes/.env` (fallback
-  `~/.hermes/profiles/eni/.env`, `GOOGLE_API_KEY`/`GEMINI_API_KEY` alternates) plus keyless
+  `~/.hermes/profiles/default/.env`, `GOOGLE_API_KEY`/`GEMINI_API_KEY` alternates) plus keyless
   OVHcloud (probed via `/models`). `seats.json` stores status without keys. `sync` creates
   `free-<provider>` Hermes profiles with `--no-skills --no-alias --no-credentials`, sets
   `model.provider=custom`, `model.base_url`, `model.default`, `model.api_mode` and

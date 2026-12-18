@@ -18,7 +18,7 @@ a parallel council over the free seats.
   `~/.hermes/.env` (0600, other lines untouched) and answers `saved GROQ_API_KEY ending
   ...9876` — never the key itself.
 - **Seats.** `free-council seats list` reports 3 ready seats of 13 on the release machine
-  (OpenRouter from `~/.hermes/.env`, Google AI Studio from the `eni` profile fallback,
+  (OpenRouter from `~/.hermes/.env`, Google AI Studio from the `default` profile fallback,
   keyless OVHcloud AI Endpoints). `free-council seats sync` pins one Hermes profile per
   ready seat with the canonical model keys and copies the key into the profile's own `.env`.
 - **Parallel council with receipts.** Every ready seat is asked at once with

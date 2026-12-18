@@ -54,7 +54,7 @@ src/catalog.rs (static)  ───┘                  ─► today.md
 - `parse_line_key` accepts `KEY=value`, `export KEY=value`, leading spaces, and single or
   double quoted values; it ignores comments and invalid names.
 - `lookup_any(primary, alternates)` checks `~/.hermes/.env` first (primary then alternates),
-  then `~/.hermes/profiles/eni/.env` (primary then alternates); empty values count as absent.
+  then `~/.hermes/profiles/default/.env` (primary then alternates); empty values count as absent.
 - `upsert_var` reads the file, replaces the first line matching the key (writing
   `KEY=value`), or appends one; joins lines and always ends with `\n`; writes a temp file in
   the same directory created with mode 0600, renames over the target, chmods 0600 again.
@@ -100,7 +100,7 @@ Subprocess stdout is discarded; only the last non-empty stderr line is quoted in
 ### council (`council.rs`)
 
 - Seats: `resolve` filtered to `ready && !models.is_empty()`, then `--max-seats`.
-- Keys are looked up before threads start (root `.env` first, then eni fallback).
+- Keys are looked up before threads start (root `.env` first, then default fallback).
 - `thread::scope` spawns one thread per seat; results are collected in seat order.
 - `ask` = up to 3 calls to `ask_once` on successive model ids within the seat deadline.
   `retryable`: 401/402/403 no; 404/408/429/400/200-without-content/5xx/transport yes.
@@ -136,7 +136,7 @@ tree stays small. `Cargo.lock` is committed; CI runs `--locked`.
   directory and local `tiny_http` mock servers for OpenRouter, chat completions and a fake
   `hermes` script. They cover first/subsequent refresh diffs, fetch failure, the full
   serve flow (token gate, security headers, form save, masked response, 404/405/400 paths,
-  body limits, `.env` preservation and 0600 mode), seats root + eni fallback, seats sync
+  body limits, `.env` preservation and 0600 mode), seats root + default fallback, seats sync
   commands/profile `.env`, parallel council with receipts (no overwrite, no key leakage),
   SINGLE-MODEL guard, 0/1-answer cases, key redaction in errors, context passing and model
   fallback on 429.

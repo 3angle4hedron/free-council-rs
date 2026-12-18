@@ -141,7 +141,7 @@ A seat is a provider that can be called now. Resolution order for keyed provider
 
 1. `~/.hermes/.env` — the provider's env var, then its alternates
    (Google AI Studio: `GOOGLE_API_KEY`, then `GEMINI_API_KEY`).
-2. `~/.hermes/profiles/eni/.env` — same order (fallback; lets a key stored by the `eni`
+2. `~/.hermes/profiles/default/.env` — same order (fallback; lets a key stored by the `default`
    profile count).
 
 A keyed provider is **READY** when the key exists, every extra env var exists (Cloudflare
@@ -156,7 +156,7 @@ public endpoint needs none.
 
 `seats list` prints the table and writes `~/.hermes/free-council/seats.json`. Key values are
 never written to `seats.json`; only the env var name, its source label (`.hermes/.env` or
-`.hermes/profiles/eni/.env`) and readiness are recorded.
+`.hermes/profiles/default/.env`) and readiness are recorded.
 
 ### seats sync
 

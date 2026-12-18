@@ -1,7 +1,7 @@
 //! Reading and writing `~/.hermes/.env` without ever exposing values.
 //!
 //! - Key lookups check the default profile's `~/.hermes/.env` first, then the
-//!   `eni` profile's `.env` as a fallback.
+//!   `default` profile's `.env` as a fallback.
 //! - Writes replace the matching `KEY=...` line in place, preserve every other line,
 //!   create the file if missing, and always leave it mode 0600.
 

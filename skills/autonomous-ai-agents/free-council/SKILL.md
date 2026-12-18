@@ -15,7 +15,7 @@ seats with receipts.
 free-council refresh          # OpenRouter :free models + curated providers -> state.json, today.md
 free-council daily            # refresh + print what to sign up for today
 free-council serve            # mobile page at http://127.0.0.1:8787/t/<token>
-free-council seats list       # providers with a key in ~/.hermes/.env (eni profile as fallback), plus keyless endpoints
+free-council seats list       # providers with a key in ~/.hermes/.env (default profile as fallback), plus keyless endpoints
 free-council seats sync       # one Hermes profile `free-<provider>` per ready seat
 free-council council "<q>" --context FILE --max-seats N --timeout SECS
 free-council council "<q>" --done "criteria" --max-rounds 4 --budget-tokens 20000 --json

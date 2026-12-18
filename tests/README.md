@@ -24,7 +24,7 @@
   | `refresh_writes_state_today_and_daily_reports_new` | first refresh marks everything new; second marks only the added model; `today.md` and `daily` agree |
   | `refresh_keeps_working_when_fetch_fails` | exit 1, warning, cached/empty list, state and today.md still written |
   | `serve_gates_every_route_and_saves_keys_masked` | 200 page with security headers/CSP, 404 for wrong/missing token and `/`, 405 on wrong method, save + in-place update in `.env`, 0600, other lines preserved, masked flash only, no key echoed, 400 for unknown provider / bad key / keyless provider |
-  | `seats_list_reads_root_and_eni_fallback_without_exposing_keys` | ready seats from root `.env` and `eni` fallback, missing keys listed, keyless unreachable, no key in stdout or `seats.json` |
+  | `seats_list_reads_root_and_default_fallback_without_exposing_keys` | ready seats from root `.env` and `default` fallback, missing keys listed, keyless unreachable, no key in stdout or `seats.json` |
   | `seats_sync_pins_hermes_profiles_via_cli` | exact `hermes` argv for create/config set, profile `.env` 0600, `seats.json` profile/configured, second sync does not recreate |
   | `council_runs_seats_in_parallel_and_synthesizes_two_answers` | one request per seat with Bearer key and `max_tokens: 400`, context appended, 2 answered/none SINGLE-MODEL, literal-match synthesis, receipt fields, no key in output or receipt, second run adds a receipt |
   | `council_prints_single_model_when_fewer_than_two_seats_answer` | single seat prints `SINGLE-MODEL`, not consensus, receipt `single_model: true` |

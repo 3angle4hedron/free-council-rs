@@ -381,12 +381,12 @@ fn serve_gates_every_route_and_saves_keys_masked() {
 }
 
 #[test]
-fn seats_list_reads_root_and_eni_fallback_without_exposing_keys() {
+fn seats_list_reads_root_and_default_fallback_without_exposing_keys() {
     let home = temp_home("seats-list");
     let or_key = "sk-or-list-secret-7777";
     let google_key = "AIza-list-secret-8888";
     write_env_file(&home.join(".hermes/.env"), &format!("OPENROUTER_API_KEY={or_key}\n"));
-    write_env_file(&home.join(".hermes/profiles/eni/.env"), &format!("GOOGLE_API_KEY={google_key}\n"));
+    write_env_file(&home.join(".hermes/profiles/default/.env"), &format!("GOOGLE_API_KEY={google_key}\n"));
 
     let base = spawn_models_mock(Arc::new(Mutex::new(models_body(&default_models()))));
     let models_url = format!("{base}/models");
@@ -405,7 +405,7 @@ fn seats_list_reads_root_and_eni_fallback_without_exposing_keys() {
     assert!(text.contains("key OPENROUTER_API_KEY via .hermes/.env"), "{text}");
     assert!(text.contains("model: alpha/model-a:free"), "{text}");
     assert!(text.contains("READY google-ai-studio"), "{text}");
-    assert!(text.contains("key GOOGLE_API_KEY via .hermes/profiles/eni/.env"), "{text}");
+    assert!(text.contains("key GOOGLE_API_KEY via .hermes/profiles/default/.env"), "{text}");
     assert!(text.contains("no key (GROQ_API_KEY)"), "{text}");
     assert!(text.contains("ovhcloud-ai-endpoints"), "{text}");
     assert!(text.contains("keyless endpoint unreachable"), "{text}");
@@ -432,7 +432,7 @@ fn seats_sync_pins_hermes_profiles_via_cli() {
     let or_key = "sk-or-sync-secret-5555";
     let google_key = "AIza-sync-secret-6666";
     write_env_file(&home.join(".hermes/.env"), &format!("OPENROUTER_API_KEY={or_key}\n"));
-    write_env_file(&home.join(".hermes/profiles/eni/.env"), &format!("GOOGLE_API_KEY={google_key}\n"));
+    write_env_file(&home.join(".hermes/profiles/default/.env"), &format!("GOOGLE_API_KEY={google_key}\n"));
 
     let log_path = home.join("hermes-calls.log");
     let fake = home.join("fake-hermes.sh");
@@ -502,7 +502,7 @@ fn council_runs_seats_in_parallel_and_synthesizes_two_answers() {
     let or_key = concat!("sk-or-co", "uncil-se", "cret-111", "1");
     let google_key = "AIza-council-secret-2222";
     write_env_file(&home.join(".hermes/.env"), &format!("OPENROUTER_API_KEY={or_key}\n"));
-    write_env_file(&home.join(".hermes/profiles/eni/.env"), &format!("GOOGLE_API_KEY={google_key}\n"));
+    write_env_file(&home.join(".hermes/profiles/default/.env"), &format!("GOOGLE_API_KEY={google_key}\n"));
 
     let models_base = spawn_models_mock(Arc::new(Mutex::new(models_body(&default_models()))));
     let models_url = format!("{models_base}/models");
@@ -647,7 +647,7 @@ fn council_records_http_errors_and_zero_answers_never_claim_consensus() {
     let or_key = concat!("sk-or-er", "ror-secr", "et-4444");
     let google_key = "AIza-error-secret-5555";
     write_env_file(&home.join(".hermes/.env"), &format!("OPENROUTER_API_KEY={or_key}\n"));
-    write_env_file(&home.join(".hermes/profiles/eni/.env"), &format!("GOOGLE_API_KEY={google_key}\n"));
+    write_env_file(&home.join(".hermes/profiles/default/.env"), &format!("GOOGLE_API_KEY={google_key}\n"));
     let models_base = spawn_models_mock(Arc::new(Mutex::new(models_body(&default_models()))));
     let models_url = format!("{models_base}/models");
 
@@ -765,7 +765,7 @@ fn council_env(home: &Path, name: &str) -> (String, String, String) {
     let or_key = format!("sk-or-co{}retch-{}", "uncil-lo", name);
     let google_key = format!("AIza-council-loop-{name}");
     write_env_file(&home.join(".hermes/.env"), &format!("OPENROUTER_API_KEY={or_key}\n"));
-    write_env_file(&home.join(".hermes/profiles/eni/.env"), &format!("GOOGLE_API_KEY={google_key}\n"));
+    write_env_file(&home.join(".hermes/profiles/default/.env"), &format!("GOOGLE_API_KEY={google_key}\n"));
     (or_key, google_key, models_url_for(home))
 }
 

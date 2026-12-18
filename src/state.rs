@@ -43,9 +43,9 @@ pub fn env_path() -> PathBuf {
 }
 
 /// Profile env files read as fallback when the default `.env` has no key.
-/// Only the `eni` profile is consulted; `HOME/.hermes/profiles/eni/.env`.
+/// Only the `default` profile is consulted; `HOME/.hermes/profiles/default/.env`.
 pub fn fallback_env_paths() -> Vec<PathBuf> {
-    vec![hermes_dir().join("profiles").join("eni").join(".env")]
+    vec![hermes_dir().join("profiles").join("default").join(".env")]
 }
 
 /// One free OpenRouter model.

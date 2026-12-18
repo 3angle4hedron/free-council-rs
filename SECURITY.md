@@ -5,7 +5,7 @@
 | Asset | Access |
 | --- | --- |
 | `~/.hermes/.env` | read for key lookups; written only by the page's POST handler (one line, mode 0600, atomic rename) |
-| `~/.hermes/profiles/eni/.env` | read-only fallback for key lookups |
+| `~/.hermes/profiles/default/.env` | read-only fallback for key lookups |
 | `~/.hermes/free-council/*` | state, today.md, seats.json, receipts |
 | `https://openrouter.ai/api/v1/models` | unauthenticated GET during refresh |
 | Provider inference endpoints | POST `/chat/completions` with `Authorization: Bearer <key>` during council |

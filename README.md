@@ -167,7 +167,6 @@ Checks: `littlebit --root ~/.local/share/littlebit packs verify` and
 
 <p align="center">
   <img src="docs/img/page-top.png" alt="Free Council mobile page: today's suggestions with NEW badges" width="300">
-  <img src="docs/img/page.png" alt="Free Council provider card: sign-up link, free model ids and API-key paste form" width="300">
 </p>
 
 ## What one refresh found (2026-12-18)
