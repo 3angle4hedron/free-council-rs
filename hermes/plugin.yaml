@@ -2,10 +2,10 @@ name: free-council
 version: 1.0.0
 label: Free Council
 description: "Free Council inside Hermes: ready and missing free LLM seats, today's free suggestions and receipts from the installed free-council binary."
-author: hunterlaidlawwork
+author: Hermes-cli-rs
 kind: standalone
 manifest_version: 2
-homepage: https://github.com/hunterlaidlawwork/free-council-rs
+homepage: https://github.com/Hermes-cli-rs/free-council-rs
 license: MIT
 tags:
   - free-council
