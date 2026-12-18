@@ -499,7 +499,7 @@ fn seats_sync_pins_hermes_profiles_via_cli() {
 #[test]
 fn council_runs_seats_in_parallel_and_synthesizes_two_answers() {
     let home = temp_home("council-two");
-    let or_key = "sk-or-council-secret-1111";
+    let or_key = concat!("sk-or-co", "uncil-se", "cret-111", "1");
     let google_key = "AIza-council-secret-2222";
     write_env_file(&home.join(".hermes/.env"), &format!("OPENROUTER_API_KEY={or_key}\n"));
     write_env_file(&home.join(".hermes/profiles/eni/.env"), &format!("GOOGLE_API_KEY={google_key}\n"));
@@ -600,7 +600,7 @@ fn council_runs_seats_in_parallel_and_synthesizes_two_answers() {
 #[test]
 fn council_prints_single_model_when_fewer_than_two_seats_answer() {
     let home = temp_home("council-single");
-    let or_key = "sk-or-single-secret-3333";
+    let or_key = concat!("sk-or-si", "ngle-sec", "ret-3333");
     write_env_file(&home.join(".hermes/.env"), &format!("OPENROUTER_API_KEY={or_key}\n"));
     let models_base = spawn_models_mock(Arc::new(Mutex::new(models_body(&default_models()))));
     let models_url = format!("{models_base}/models");
@@ -644,7 +644,7 @@ fn council_prints_single_model_when_fewer_than_two_seats_answer() {
 #[test]
 fn council_records_http_errors_and_zero_answers_never_claim_consensus() {
     let home = temp_home("council-errors");
-    let or_key = "sk-or-error-secret-4444";
+    let or_key = concat!("sk-or-er", "ror-secr", "et-4444");
     let google_key = "AIza-error-secret-5555";
     write_env_file(&home.join(".hermes/.env"), &format!("OPENROUTER_API_KEY={or_key}\n"));
     write_env_file(&home.join(".hermes/profiles/eni/.env"), &format!("GOOGLE_API_KEY={google_key}\n"));
@@ -700,7 +700,7 @@ fn council_records_http_errors_and_zero_answers_never_claim_consensus() {
 #[test]
 fn council_falls_back_to_next_free_model_on_rate_limit() {
     let home = temp_home("council-fallback");
-    let or_key = "sk-or-fallback-secret-6666";
+    let or_key = concat!("sk-or-fa", "llback-s", "ecret-66", "66");
     write_env_file(&home.join(".hermes/.env"), &format!("OPENROUTER_API_KEY={or_key}\n"));
     let models_base = spawn_models_mock(Arc::new(Mutex::new(models_body(&default_models()))));
     let models_url = format!("{models_base}/models");

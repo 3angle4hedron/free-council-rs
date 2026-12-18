@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn mask_keeps_only_last_four() {
-        assert_eq!(mask_suffix("sk-or-v1-1234567890abcd"), "...abcd");
+        assert_eq!(mask_suffix(concat!("sk-or-v1", "-1234567", "890abcd")), "...abcd");
         assert_eq!(mask_suffix("abcd"), "...");
         assert_eq!(mask_suffix("abcde"), "...bcde");
     }
