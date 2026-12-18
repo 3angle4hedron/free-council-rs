@@ -1,8 +1,8 @@
 <div align="center">
 
 <pre>
-█▀▀ █▀█ █▀▀ █▀▀ ░ █▀▀ █▀█ █░█ █▄░█ █▀▀ ▀█▀ █░░
-█░░ █▀▄ ██▄ ██▄ ░ █▄▄ █▄█ █▄█ █░▀█ █▄▄ ░█░ █▄▄
+█▀▀ █▀█ █▀▀ █▀▀ ░ █▀▀ █▀█ █░█ █▄░█ █▀▀ ▀█▀ █ █░░
+█░░ █▀▄ ██▄ ██▄ ░ █▄▄ █▄█ █▄█ █░▀█ █▄▄ ░█░ █ █▄▄
 </pre>
 
 **Today's free LLMs, on your phone, and a council over every free seat.**
@@ -55,14 +55,64 @@ The page saves a pasted key straight into `~/.hermes/.env` with mode 0600, shows
 every ready seat in parallel, stores a timestamped receipt, and prints `SINGLE-MODEL` whenever
 fewer than two seats answer — a lone answer is never dressed up as a consensus.
 
-## How it fits the stack
+## Get the whole stack
 
-| Tool | What it is | How it plugs in |
-|---|---|---|
-| **free-council-rs** (this repo) | Free LLM tracker, key-paste page and parallel council | `seats sync` writes one Hermes profile per ready seat, key included in the profile's own `.env` (0600) |
-| **[hermes-powerkit](https://github.com/hunterlaidlawwork/hermes-powerkit)** | Hermes setup, rules, skills and profiles | The `.env` keys and Hermes profiles the council reads and writes live in a Hermes install |
-| **[lobby-multiplayer-rs](https://github.com/hunterlaidlawwork/lobby-multiplayer-rs)** | Multiplayer build lobby for Hermes bots | `lobby group ask` can select any synced `free-*` profile as one of its parallel seats |
-| **[littlebit-hermes-rs](https://github.com/hunterlaidlawwork/littlebit-hermes-rs)** | Local skill runtime + hub | Keeps repeat work local when a free tier is rate-limited or not configured |
+Four core Rust repos work together; each covers a different job. Optional add-ons plug into the
+same profiles, keys and receipts.
+
+| Repo | Why it matters |
+|---|---|
+| **[hermes-powerkit](https://github.com/hunterlaidlawwork/hermes-powerkit)** | Setup and orchestration: `setup` writes the merged SOUL and working rules, consolidates skills, builds focused profiles (`new-profile`, `build-agents`), flips the token ON/OFF switch, runs the hub on **:8788** and the egui app. |
+| **[littlebit-hermes-rs](https://github.com/hunterlaidlawwork/littlebit-hermes-rs)** | Per-profile tiny local models: builds and verifies a pack from each Powerkit profile, compounds packs, distills a dataset and serves tiny models multi-seat (`littlebit multi`). |
+| **[lobby-multiplayer-rs](https://github.com/hunterlaidlawwork/lobby-multiplayer-rs)** | Multi-agent build board: atomic claims, fenced worktrees, one gate to `main`, and `lobby group ask` with auto effort, peer asks and a chaired synthesis. |
+| **[free-council-rs](https://github.com/hunterlaidlawwork/free-council-rs)** | Tracks free LLM providers and models daily, serves a phone page that pastes keys into `~/.hermes/.env`, pins seats as Hermes profiles and runs parallel councils across free seats. |
+
+Add-ons:
+
+| Repo | Why it matters |
+|---|---|
+| **[lobby-hub-rs](https://github.com/hunterlaidlawwork/lobby-hub-rs)** | In-app group hub on **:8790**: Lobby Group page plus Hermes Desktop and dashboard plugins that call `lobby group ask`. |
+| `hermes-tui-rs` | Terminal front-end for the Hermes stack — landing shortly (not published yet). |
+| `researcher-loop-rs` | Free research cron that feeds findings into LittleBit — landing shortly (not published yet). |
+
+One command installs the three core tools that ship together (powerkit, lobby, littlebit):
+
+```sh
+git clone https://github.com/hunterlaidlawwork/hermes-powerkit ~/projects/hermes-powerkit
+cd ~/projects/hermes-powerkit
+./install-stack.sh          # builds powerkit, then setup builds lobby + littlebit and wires skills
+hermes-powerkit setup       # SOUL, rules, skills, config, plugins, LSP — asks where files go
+```
+
+Or install each repo by hand, then wire them with `hermes-powerkit setup`:
+
+```sh
+# 1. hermes-powerkit — setup, orchestration, hub :8788, egui app, token switch
+git clone https://github.com/hunterlaidlawwork/hermes-powerkit ~/projects/hermes-powerkit
+cd ~/projects/hermes-powerkit && cargo build --release
+install -m755 target/release/hermes-powerkit ~/.local/bin/hermes-powerkit
+
+# 2. littlebit-hermes-rs — packs, distillation, multi-seat tiny models
+git clone https://github.com/hunterlaidlawwork/littlebit-hermes-rs ~/projects/littlebit-hermes-rs
+cd ~/projects/littlebit-hermes-rs && ./install.sh
+
+# 3. lobby-multiplayer-rs — multi-agent board + lobby group ask
+git clone https://github.com/hunterlaidlawwork/lobby-multiplayer-rs ~/projects/lobby-multiplayer-rs
+cd ~/projects/lobby-multiplayer-rs && ./install.sh
+
+# 4. free-council-rs — free LLM tracker, phone key page, councils
+git clone https://github.com/hunterlaidlawwork/free-council-rs ~/projects/free-council-rs
+cd ~/projects/free-council-rs && ./install.sh
+
+# 5. lobby-hub-rs (add-on) — in-app group hub on :8790
+git clone https://github.com/hunterlaidlawwork/lobby-hub-rs ~/projects/lobby-hub-rs
+cd ~/projects/lobby-hub-rs && ./install.sh
+
+hermes-powerkit setup       # wire Hermes: SOUL, rules, skills, profiles, config
+```
+
+Checks: `littlebit --root ~/.local/share/littlebit packs verify` and
+`curl -sS http://127.0.0.1:8790/health`.
 
 <p align="center">
   <img src="docs/img/page-top.png" alt="Free Council mobile page: today's suggestions with NEW badges" width="300">
