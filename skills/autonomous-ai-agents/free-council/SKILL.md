@@ -18,10 +18,21 @@ free-council serve            # mobile page at http://127.0.0.1:8787/t/<token>
 free-council seats list       # providers with a key in ~/.hermes/.env (eni profile as fallback), plus keyless endpoints
 free-council seats sync       # one Hermes profile `free-<provider>` per ready seat
 free-council council "<q>" --context FILE --max-seats N --timeout SECS
+free-council council "<q>" --done "criteria" --max-rounds 4 --budget-tokens 20000 --json
 ```
 
 State lives in `~/.hermes/free-council/` (`state.json`, `today.md`, `seats.json`,
 `receipts/<UTC timestamp>.json`). Never edit these by hand.
+
+Council loop (`--until-done` or `--done CRITERIA`): each round asks selected ready seats in
+parallel with a compact shared brief (goal, criteria, seats, capped digest ≤ `--digest-chars`,
+never full transcripts); the first successful seat chairs and ends with `VERDICT: DONE|CONTINUE`,
+`GAPS:` and `NEXT:`; CONTINUE asks only NEXT-named seats (fallback previous ok seats) with
+digest+gaps. Caps: `--max-rounds` (4), `--budget-tokens` (chars/4 estimate), `--max-seconds`
+(600); `stopped_reason` = done|max_rounds|budget|timeout|no_answer. `--json` prints the receipt
+with `rounds[]` (estimated tokens in/out, ms, chair verdict/gaps/next/stopped_reason, totals),
+`totals`, `metrics` and `receipt_path`. Non-loop runs call each seat once and print the
+deterministic synthesis.
 
 ## Rules
 

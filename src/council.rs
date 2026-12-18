@@ -19,6 +19,23 @@ pub const MAX_TOKENS: u32 = 400;
 pub const MAX_ATTEMPTS: usize = 3;
 const MAX_ANSWER_CHARS: usize = 8_000;
 const MAX_CONTEXT_CHARS: usize = 120_000;
+const CHAIR_ANSWER_CAP: usize = 4_000;
+const CHAIR_TOTAL_CAP: usize = 12_000;
+
+fn est_tokens(chars: usize) -> u64 {
+    (chars as u64).div_ceil(4)
+}
+
+fn cap_chars(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        s.to_string()
+    } else if max <= 3 {
+        s.chars().take(max).collect()
+    } else {
+        format!("{}...", s.chars().take(max - 3).collect::<String>())
+    }
+}
 
 /// One seat's outcome.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,6 +65,85 @@ pub struct Receipt {
     pub answered: usize,
     pub single_model: bool,
     pub results: Vec<ReceiptItem>,
+    #[serde(default)]
+    pub until_done: bool,
+    #[serde(default)]
+    pub stopped_reason: String,
+    #[serde(default)]
+    pub final_answer: Option<String>,
+    #[serde(default)]
+    pub rounds: Vec<RoundRecord>,
+    #[serde(default)]
+    pub totals: Option<Totals>,
+}
+
+/// Per-round metrics (ms + estimated tokens chars/4).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Totals {
+    pub ms: u64,
+    pub est_tokens: u64,
+    pub est_tokens_in: u64,
+    pub est_tokens_out: u64,
+    pub calls: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoundSelected {
+    pub seat: String,
+    pub provider: String,
+    pub model: String,
+    pub ok: bool,
+    pub ms: u64,
+    pub est_tokens_in: u64,
+    pub est_tokens_out: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct NextTask {
+    pub seat: String,
+    pub task: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ChairRecord {
+    pub seat: String,
+    pub provider: String,
+    pub model: String,
+    pub ok: bool,
+    pub ms: u64,
+    pub verdict: Option<String>,
+    pub gaps: Vec<String>,
+    pub next: Vec<NextTask>,
+    pub stopped_reason: Option<String>,
+    pub est_tokens_in: u64,
+    pub est_tokens_out: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RoundRecord {
+    pub round: usize,
+    pub selected: Vec<RoundSelected>,
+    #[serde(default)]
+    pub peer_asks: Vec<Value>,
+    pub chair: ChairRecord,
+    pub totals: Totals,
+}
+
+/// Options for one council run.
+#[derive(Debug, Clone)]
+pub struct CouncilOpts {
+    pub question: String,
+    pub context_file: Option<String>,
+    pub max_seats: Option<usize>,
+    pub timeout_secs: u64,
+    pub json: bool,
+    pub until_done: bool,
+    pub done: String,
+    pub max_rounds: usize,
+    pub budget_tokens: u64,
+    pub digest_chars: usize,
+    pub max_seconds: u64,
 }
 
 fn clip_chars(s: &str, max: usize) -> String {
@@ -314,9 +410,314 @@ pub fn synthesis(results: &[ReceiptItem]) -> Vec<String> {
     lines
 }
 
+// ------------------------------------------------------------------ verdict parsing and brief
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedVerdict {
+    pub verdict: Option<String>,
+    pub gaps: Vec<String>,
+    pub next: Vec<NextTask>,
+    pub final_answer: String,
+}
+
+fn strip_bullet(line: &str) -> String {
+    let t = line.trim();
+    let t = t.trim_start_matches(['-', '*', '•', '+', ' ']);
+    let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if !digits.is_empty() {
+        let rest = &t[digits.len()..];
+        if let Some(r) = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')')) {
+            return r.trim().to_string();
+        }
+    }
+    t.trim().to_string()
+}
+
+fn is_none_marker(s: &str) -> bool {
+    matches!(s.trim().trim_end_matches('.').to_ascii_lowercase().as_str(), "none" | "n/a" | "na" | "(none)")
+}
+
+fn parse_next_entry(raw: &str) -> Option<NextTask> {
+    let cleaned = strip_bullet(raw);
+    if cleaned.is_empty() || is_none_marker(&cleaned) {
+        return None;
+    }
+    let (seat, task) = if let Some((left, right)) = cleaned.split_once(':') {
+        (left.trim().trim_matches('`').trim(), right.trim().to_string())
+    } else {
+        let mut parts = cleaned.splitn(2, |c: char| c.is_whitespace() || c == '-');
+        let first = parts.next().unwrap_or("").trim();
+        (first, parts.next().unwrap_or("").trim_start_matches(['-', ':', ' ']).trim().to_string())
+    };
+    if seat.is_empty() || seat.chars().any(char::is_whitespace) || task.is_empty() {
+        return None;
+    }
+    Some(NextTask { seat: seat.to_string(), task })
+}
+
+pub fn parse_verdict(answer: &str) -> ParsedVerdict {
+    let lines: Vec<&str> = answer.lines().collect();
+    let mut verdict_idx = None;
+    let mut verdict = None;
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim().trim_start_matches(['#', '*', ' ', '-']);
+        if trimmed.len() < 8 || !trimmed[..8].eq_ignore_ascii_case("VERDICT:") {
+            continue;
+        }
+        let rest = trimmed[8..].trim().trim_start_matches('*').trim();
+        let word =
+            rest.split(|c: char| !c.is_ascii_alphanumeric()).find(|w| !w.is_empty()).unwrap_or("").to_ascii_uppercase();
+        verdict = match word.as_str() {
+            "DONE" => Some("done".to_string()),
+            "CONTINUE" => Some("continue".to_string()),
+            _ => None,
+        };
+        verdict_idx = Some(i);
+        break;
+    }
+    let Some(vi) = verdict_idx else {
+        return ParsedVerdict { final_answer: answer.trim().to_string(), ..Default::default() };
+    };
+    let final_answer = lines[..vi].join("\n").trim().to_string();
+    let final_answer = if final_answer.is_empty() { answer.trim().to_string() } else { final_answer };
+    let mut gaps: Vec<String> = Vec::new();
+    let mut next: Vec<NextTask> = Vec::new();
+    let mut section: Option<&str> = None;
+    for line in lines.iter().skip(vi + 1) {
+        let trimmed = line.trim();
+        let upper = trimmed.trim_start_matches(['#', '*', ' ', '-']).to_ascii_uppercase();
+        if upper.starts_with("GAPS:") {
+            section = Some("gaps");
+            let rest = trimmed.trim_start_matches(['#', '*', ' ', '-']).trim_start_matches("GAPS:").trim();
+            let rest = rest.trim_start_matches(['*', ' ']).trim();
+            if !rest.is_empty() && !is_none_marker(rest) {
+                for part in rest.split(';') {
+                    let p_part = part.trim();
+                    if !p_part.is_empty() && !is_none_marker(p_part) {
+                        gaps.push(p_part.trim_start_matches(['-', '*', '•', ' ']).trim().to_string());
+                    }
+                }
+            }
+            continue;
+        }
+        if upper.starts_with("NEXT:") {
+            section = Some("next");
+            let rest = trimmed.trim_start_matches(['#', '*', ' ', '-']).trim_start_matches("NEXT:").trim();
+            let rest = rest.trim_start_matches(['*', ' ']).trim();
+            if !rest.is_empty() && !is_none_marker(rest) {
+                for part in rest.split(';') {
+                    if let Some(nt) = parse_next_entry(part) {
+                        next.push(nt);
+                    }
+                }
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        match section {
+            Some("gaps") => {
+                let item = strip_bullet(trimmed);
+                if !item.is_empty() && !is_none_marker(&item) {
+                    gaps.push(item);
+                }
+            }
+            Some("next") => {
+                if let Some(nt) = parse_next_entry(trimmed) {
+                    next.push(nt);
+                }
+            }
+            _ => {}
+        }
+    }
+    ParsedVerdict { verdict, gaps, next, final_answer }
+}
+
+fn build_brief(
+    question: &str,
+    criteria: &str,
+    context: &str,
+    digest: &str,
+    seats: &[String],
+    max_chars: usize,
+) -> String {
+    let max_chars = max_chars.max(32);
+    let criteria_text = if criteria.trim().is_empty() {
+        "(not specified; the chair decides DONE or CONTINUE)".to_string()
+    } else {
+        criteria.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let seat_text = if seats.is_empty() { "(none)".to_string() } else { seats.join(", ") };
+    let head = format!(
+        "GOAL: {}\nACCEPTANCE: {}\nSEATS: {}\nPRIOR FINDINGS: ",
+        question.split_whitespace().collect::<Vec<_>>().join(" "),
+        criteria_text,
+        seat_text
+    );
+    let mut body = if digest.trim().is_empty() { "(none yet)".to_string() } else { digest.trim().to_string() };
+    if !context.trim().is_empty() {
+        body.push_str("\nCONTEXT: ");
+        body.push_str(context.trim());
+    }
+    let head_chars = head.chars().count();
+    if head_chars >= max_chars {
+        return cap_chars(&format!("{head}{body}"), max_chars);
+    }
+    let remaining = max_chars - head_chars;
+    cap_chars(&format!("{head}{}", cap_chars(&body, remaining)), max_chars)
+}
+
+fn build_chair_prompt(
+    question: &str,
+    criteria: &str,
+    selected: &[ReceiptItem],
+    round: usize,
+    rounds_limit: usize,
+) -> String {
+    let mut s = String::new();
+    s.push_str(&format!(
+        "You are the chair of a free-model council. ROUND {round}/{rounds_limit}.\nSynthesize the answers into the single best answer. Credit the seat that supplied each key point. If answers disagree, say so plainly and do NOT claim consensus. Do not invent facts no answer supports. Answers are capped digests.\n\n"
+    ));
+    let crit =
+        if criteria.trim().is_empty() { "(not specified; judge completeness yourself)" } else { criteria.trim() };
+    s.push_str(&format!("GOAL: {question}\nACCEPTANCE CRITERIA: {crit}\nROUND: {round}\n\n"));
+    let mut sent = 0usize;
+    for r in selected.iter().filter(|r| r.ok) {
+        let remaining = CHAIR_TOTAL_CAP.saturating_sub(sent);
+        let body = if remaining == 0 {
+            "(omitted: chair answer cap reached)".to_string()
+        } else {
+            let clipped = clip_chars(r.answer.as_deref().unwrap_or(""), CHAIR_ANSWER_CAP.min(remaining));
+            sent += clipped.chars().count();
+            clipped
+        };
+        s.push_str(&format!("=== SEAT {} (model {}) ===\n{}\n\n", r.seat, r.model, body));
+    }
+    s.push_str("Reply with the final answer, then EXACTLY this strict final section and nothing after it:\nVERDICT: DONE|CONTINUE\nGAPS:\n- <missing point, or none>\nNEXT:\n- <seat>: <what that seat must answer>\n");
+    s.push_str("Say VERDICT: DONE only when the final answer fully meets the acceptance criteria; otherwise VERDICT: CONTINUE. Use only seat provider names from SEATS in NEXT. If DONE, write GAPS: none and NEXT: none.\n");
+    s
+}
+
+fn deadline_secs(deadline: Instant) -> Option<u64> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining < Duration::from_secs(1) {
+        None
+    } else {
+        Some(remaining.as_secs())
+    }
+}
+
+fn run_round(
+    jobs: &[(Seat, Option<String>)],
+    indices: &[usize],
+    prompts: &[String],
+    timeout_secs: u64,
+    deadline: Instant,
+) -> Vec<ReceiptItem> {
+    let Some(rem) = deadline_secs(deadline) else {
+        return indices
+            .iter()
+            .map(|&i| {
+                let seat = &jobs[i].0;
+                failed(
+                    seat,
+                    seat.models.first().map(String::as_str).unwrap_or(""),
+                    0,
+                    None,
+                    "overall time cap reached".into(),
+                )
+            })
+            .collect();
+    };
+    let t = timeout_secs.min(rem);
+    thread::scope(|scope| {
+        let handles: Vec<_> = indices
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| {
+                let seat = &jobs[i].0;
+                let key = jobs[i].1.as_deref();
+                let models = seat.models.clone();
+                let prompt = &prompts[k];
+                scope.spawn(move || ask(seat, &models, prompt, key, t))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .zip(indices.iter())
+            .map(|(h, &i)| match h.join() {
+                Ok(item) => item,
+                Err(_) => {
+                    let seat = &jobs[i].0;
+                    failed(
+                        seat,
+                        seat.models.first().map(String::as_str).unwrap_or(""),
+                        0,
+                        None,
+                        "seat thread panicked".into(),
+                    )
+                }
+            })
+            .collect()
+    })
+}
+
+fn select_next(
+    jobs: &[(Seat, Option<String>)],
+    selected_indices: &[usize],
+    selected: &[ReceiptItem],
+    next_tasks: &[NextTask],
+    gaps: &[String],
+) -> (Vec<usize>, Vec<(String, String)>) {
+    let mut picked: Vec<usize> = Vec::new();
+    let mut tasks: Vec<(String, String)> = Vec::new();
+    for nt in next_tasks {
+        if let Some((idx, _)) = jobs
+            .iter()
+            .enumerate()
+            .find(|(_, (s, _))| s.provider.eq_ignore_ascii_case(&nt.seat) || s.name.eq_ignore_ascii_case(&nt.seat))
+        {
+            if !picked.contains(&idx) {
+                picked.push(idx);
+            }
+            let key = jobs[idx].0.provider.to_ascii_lowercase();
+            if let Some(existing) = tasks.iter_mut().find(|(k, _)| *k == key) {
+                if !existing.1.contains(&nt.task) {
+                    existing.1.push_str("; ");
+                    existing.1.push_str(&nt.task);
+                }
+            } else {
+                tasks.push((key, nt.task.clone()));
+            }
+        }
+    }
+    if picked.is_empty() {
+        // NEXT named no usable seat: fall back to the ok seats of the previous round (max 2).
+        for k in selected.iter().enumerate().filter(|(_, it)| it.ok).take(2).map(|(k, _)| k) {
+            let idx = selected_indices[k];
+            if !picked.contains(&idx) {
+                picked.push(idx);
+            }
+        }
+        if !picked.is_empty() && !gaps.is_empty() {
+            let gap_task = gaps[0].clone();
+            for idx in &picked {
+                let key = jobs[*idx].0.provider.to_ascii_lowercase();
+                if !tasks.iter().any(|(k, _)| *k == key) {
+                    tasks.push((key, gap_task.clone()));
+                }
+            }
+        }
+    }
+    (picked, tasks)
+}
+
 /// Run the council and print answers + receipt summary. Returns the process exit code.
-pub fn run(question: &str, context_file: Option<&str>, max_seats: Option<usize>, timeout_secs: u64) -> i32 {
-    let context = match context_file {
+pub fn run(opts: &CouncilOpts) -> i32 {
+    let run_start = Instant::now();
+    let question = opts.question.trim();
+    let context = match opts.context_file.as_deref() {
         Some(path) => match fs::read_to_string(path) {
             Ok(text) => {
                 if text.chars().count() > MAX_CONTEXT_CHARS {
@@ -336,13 +737,19 @@ pub fn run(question: &str, context_file: Option<&str>, max_seats: Option<usize>,
         None => String::new(),
     };
     let context_chars = context.chars().count();
-    let prompt = if context.is_empty() { question.to_string() } else { format!("{question}\n\nContext:\n{context}") };
+    let plain_prompt =
+        if context.is_empty() { question.to_string() } else { format!("{question}\n\nContext:\n{context}") };
+    let criteria = opts.done.trim().to_string();
+    let until_done = opts.until_done || !criteria.is_empty();
+    let rounds_limit = if until_done { opts.max_rounds.max(1) } else { 1 };
+    let digest_chars = opts.digest_chars;
+    let max_seconds = opts.max_seconds.max(1);
 
     let st = state::load_state();
     let providers = catalog::providers(&st.openrouter_models);
     let all_seats = seats::resolve(&providers);
     let mut picked: Vec<Seat> = all_seats.into_iter().filter(|s| s.ready && !s.models.is_empty()).collect();
-    if let Some(n) = max_seats {
+    if let Some(n) = opts.max_seats {
         picked.truncate(n);
     }
     if picked.is_empty() {
@@ -351,7 +758,6 @@ pub fn run(question: &str, context_file: Option<&str>, max_seats: Option<usize>,
         );
         return 2;
     }
-
     let jobs: Vec<(Seat, Option<String>)> = picked
         .into_iter()
         .map(|seat| {
@@ -359,35 +765,212 @@ pub fn run(question: &str, context_file: Option<&str>, max_seats: Option<usize>,
             (seat, key)
         })
         .collect();
+    let seat_names: Vec<String> = jobs.iter().map(|(s, _)| s.provider.clone()).collect();
+    let deadline = run_start + Duration::from_secs(max_seconds);
 
-    let results: Vec<ReceiptItem> = thread::scope(|scope| {
-        let handles: Vec<(usize, thread::ScopedJoinHandle<'_, ReceiptItem>)> = jobs
+    let mut rounds: Vec<RoundRecord> = Vec::new();
+    let mut digest = String::new();
+    let mut gaps_round = String::new();
+    let mut round_tasks: Vec<(String, String)> = Vec::new();
+    let mut selection: Vec<usize> = (0..jobs.len()).collect();
+    let first_seats_total = selection.len();
+    let mut last_items: Vec<ReceiptItem>;
+    let mut running_tokens = 0u64;
+    let mut final_answer_str = String::new();
+    let mut round_no = 0usize;
+
+    let stopped_reason: String = loop {
+        round_no += 1;
+        let round_start = Instant::now();
+        let brief = if until_done {
+            build_brief(
+                question,
+                &criteria,
+                if round_no == 1 { &context } else { "" },
+                &digest,
+                &seat_names,
+                digest_chars,
+            )
+        } else {
+            String::new()
+        };
+        let prompts: Vec<String> = selection
             .iter()
-            .enumerate()
-            .map(|(i, (seat, key))| {
-                let models = seat.models.clone();
-                let prompt = &prompt;
-                let handle = scope.spawn(move || ask(seat, &models, prompt, key.as_deref(), timeout_secs));
-                (i, handle)
+            .map(|&idx| {
+                if !until_done {
+                    return plain_prompt.clone();
+                }
+                let seat = &jobs[idx].0;
+                let task = round_tasks
+                    .iter()
+                    .find(|(k, _)| *k == seat.provider.to_ascii_lowercase())
+                    .map(|(_, t)| t.as_str())
+                    .unwrap_or("");
+                let mut p = format!("COUNCIL ROUND {round_no}/{rounds_limit}\nSHARED BRIEF:\n{brief}\n");
+                if round_no > 1 && !gaps_round.trim().is_empty() {
+                    p.push_str(&format!("\nGAPS TO CLOSE:\n{}\n", cap_chars(&gaps_round, digest_chars)));
+                }
+                if round_no > 1 && !task.is_empty() {
+                    p.push_str(&format!("\nYOUR TASK: {task}\n"));
+                }
+                p
             })
             .collect();
-        handles
-            .into_iter()
-            .map(|(i, handle)| match handle.join() {
-                Ok(item) => item,
-                Err(_) => failed(
-                    &jobs[i].0,
-                    jobs[i].0.models.first().map(String::as_str).unwrap_or(""),
-                    0,
-                    None,
-                    "seat thread panicked".into(),
-                ),
-            })
-            .collect()
-    });
+        let items = run_round(&jobs, &selection, &prompts, opts.timeout_secs, deadline);
+        let mut round_selected: Vec<RoundSelected> = Vec::new();
+        let mut est_in_sel = 0u64;
+        let mut est_out_sel = 0u64;
+        for (k, item) in items.iter().enumerate() {
+            let est_in = est_tokens(prompts[k].chars().count());
+            let est_out = if item.ok { est_tokens(item.answer.as_deref().unwrap_or("").chars().count()) } else { 0 };
+            est_in_sel += est_in;
+            est_out_sel += est_out;
+            round_selected.push(RoundSelected {
+                seat: item.seat.clone(),
+                provider: item.provider.clone(),
+                model: item.model.clone(),
+                ok: item.ok,
+                ms: item.ms,
+                est_tokens_in: est_in,
+                est_tokens_out: est_out,
+                error: item.error.clone(),
+            });
+        }
+        last_items = items;
 
+        // Chair: first successful seat of this round, asked for synthesis + strict verdict.
+        let mut chair = ChairRecord::default();
+        let mut chair_attempted = false;
+        let mut chair_est_in = 0u64;
+        let mut chair_est_out = 0u64;
+        let mut parsed = ParsedVerdict::default();
+        if until_done {
+            if let Some((k, _)) = last_items.iter().enumerate().find(|(_, it)| it.ok) {
+                let idx = selection[k];
+                let seat = &jobs[idx].0;
+                let prompt = build_chair_prompt(question, &criteria, &last_items, round_no, rounds_limit);
+                let est_in = est_tokens(prompt.chars().count());
+                let item = match deadline_secs(deadline) {
+                    None => failed(
+                        seat,
+                        seat.models.first().map(String::as_str).unwrap_or(""),
+                        0,
+                        None,
+                        "overall time cap reached".into(),
+                    ),
+                    Some(rem) => {
+                        chair_attempted = true;
+                        ask(seat, &seat.models, &prompt, jobs[idx].1.as_deref(), opts.timeout_secs.min(rem))
+                    }
+                };
+                if chair_attempted {
+                    chair_est_in = est_in;
+                }
+                chair_est_out =
+                    if item.ok { est_tokens(item.answer.as_deref().unwrap_or("").chars().count()) } else { 0 };
+                if item.ok {
+                    parsed = parse_verdict(item.answer.as_deref().unwrap_or(""));
+                }
+                chair = ChairRecord {
+                    seat: seat.provider.clone(),
+                    provider: seat.name.clone(),
+                    model: item.model.clone(),
+                    ok: item.ok,
+                    ms: item.ms,
+                    verdict: parsed.verdict.clone(),
+                    gaps: parsed.gaps.clone(),
+                    next: parsed.next.clone(),
+                    stopped_reason: None,
+                    est_tokens_in: chair_est_in,
+                    est_tokens_out: chair_est_out,
+                };
+            }
+        }
+
+        let est_tokens_in = est_in_sel + chair_est_in;
+        let est_tokens_out = est_out_sel + chair_est_out;
+        let calls = selection.len() + usize::from(chair_attempted);
+        let totals = Totals { ms: 0, est_tokens: est_tokens_in + est_tokens_out, est_tokens_in, est_tokens_out, calls };
+        running_tokens += totals.est_tokens;
+
+        let any_ok = last_items.iter().any(|r| r.ok);
+        let mut next_indices: Vec<usize> = Vec::new();
+        let mut next_tasks: Vec<(String, String)> = Vec::new();
+        let mut this_stop: Option<&'static str> = None;
+        if !until_done {
+            this_stop = Some(if any_ok { "done" } else { "no_answer" });
+        } else if chair.verdict.as_deref() == Some("done") {
+            this_stop = Some("done");
+        } else if deadline_secs(deadline).is_none() {
+            this_stop = Some("timeout");
+        } else if !any_ok || !chair.ok || chair.verdict.is_none() {
+            this_stop = Some("no_answer");
+        } else if round_no >= rounds_limit {
+            this_stop = Some("max_rounds");
+        } else if opts.budget_tokens > 0 && running_tokens >= opts.budget_tokens {
+            this_stop = Some("budget");
+        } else {
+            let (picked, tasks) = select_next(&jobs, &selection, &last_items, &chair.next, &chair.gaps);
+            if picked.is_empty() {
+                this_stop = Some("no_answer");
+            } else {
+                next_indices = picked;
+                next_tasks = tasks;
+            }
+        }
+        chair.stopped_reason = this_stop.map(String::from);
+        if until_done {
+            final_answer_str = if !parsed.final_answer.is_empty() {
+                parsed.final_answer.clone()
+            } else {
+                last_items.iter().find(|r| r.ok).and_then(|r| r.answer.clone()).unwrap_or_default()
+            };
+        }
+        let round_wall = round_start.elapsed().as_millis() as u64;
+        let round_totals = Totals { ms: round_wall, ..totals };
+        let next_gaps = chair.gaps.iter().map(|g| format!("- {g}")).collect::<Vec<_>>().join("\n");
+        rounds.push(RoundRecord {
+            round: round_no,
+            selected: round_selected,
+            peer_asks: Vec::new(),
+            chair,
+            totals: round_totals,
+        });
+        if let Some(reason) = this_stop {
+            break reason.to_string();
+        }
+        if let Some(last) = rounds.last() {
+            let mut block = String::new();
+            for r in last.selected.iter().filter(|r| r.ok) {
+                let answer =
+                    last_items.iter().find(|it| it.seat == r.seat).and_then(|it| it.answer.as_deref()).unwrap_or("");
+                let flat = answer.split_whitespace().collect::<Vec<_>>().join(" ");
+                block.push_str(&format!("\nR{} {}: {}", round_no, r.seat, clip_chars(&flat, 160)));
+            }
+            if !block.is_empty() {
+                digest = cap_chars(format!("{}{}", digest.trim_end(), block).trim(), digest_chars);
+            }
+        }
+        gaps_round = next_gaps;
+        round_tasks = next_tasks;
+        selection = next_indices;
+    };
+
+    let total_ms = run_start.elapsed().as_millis() as u64;
+    let mut est_total = 0u64;
+    let mut est_in = 0u64;
+    let mut est_out = 0u64;
+    let mut calls = 0usize;
+    for r in &rounds {
+        est_total += r.totals.est_tokens;
+        est_in += r.totals.est_tokens_in;
+        est_out += r.totals.est_tokens_out;
+        calls += r.totals.calls;
+    }
+    let total_totals =
+        Totals { ms: total_ms, est_tokens: est_total, est_tokens_in: est_in, est_tokens_out: est_out, calls };
     let unix = date::now_unix();
-    let answered = results.iter().filter(|r| r.ok).count();
+    let answered = last_items.iter().filter(|r| r.ok).count();
     let single_model = answered < 2;
     let receipt = Receipt {
         schema: 1,
@@ -395,47 +978,121 @@ pub fn run(question: &str, context_file: Option<&str>, max_seats: Option<usize>,
         unix,
         question: question.to_string(),
         context_chars,
-        seats_total: results.len(),
+        seats_total: first_seats_total,
         answered,
         single_model,
-        results,
+        results: last_items.clone(),
+        until_done,
+        stopped_reason: stopped_reason.clone(),
+        final_answer: if until_done && !final_answer_str.is_empty() { Some(final_answer_str.clone()) } else { None },
+        rounds: rounds.clone(),
+        totals: Some(total_totals.clone()),
     };
 
-    println!("Free Council — {} — {} seats, {} answered", receipt.timestamp_utc, receipt.seats_total, answered);
-    for (i, r) in receipt.results.iter().enumerate() {
-        let status = r.status.map(|c| format!("HTTP {c}")).unwrap_or_else(|| "no status".to_string());
-        println!("\n[{}/{}] {} · {} · {} · {} ms", i + 1, receipt.seats_total, r.seat, r.model, status, r.ms);
-        match (&r.answer, &r.error) {
-            (Some(a), _) => println!("  {}", clip_chars(&a.replace('\n', " "), 600)),
-            (None, Some(e)) => println!("  ERROR: {e}"),
-            (None, None) => println!("  ERROR: no answer and no error recorded"),
-        }
-    }
-
-    println!();
-    if single_model {
-        let why = if answered == 0 {
-            "0 seats answered — there is no model answer, and nothing here is a consensus."
-        } else {
-            "Only 1 seat answered — this is ONE model's answer, not a consensus."
-        };
-        println!("============================================================");
-        println!("SINGLE-MODEL");
-        println!("{why}");
-        println!("============================================================");
-    } else {
-        for line in synthesis(&receipt.results) {
-            println!("{line}");
-        }
-        println!("Full answers: receipt below. Agreement is not implied.");
-    }
-
-    match save_receipt(&receipt) {
-        Ok(path) => println!("Receipt: {}", path.display()),
+    let receipt_path = match save_receipt(&receipt) {
+        Ok(path) => path,
         Err(e) => {
             eprintln!("error: could not save receipt: {e}");
             return 1;
         }
+    };
+
+    if opts.json {
+        let mut value = serde_json::to_value(&receipt).unwrap_or_else(|_| json!({}));
+        value["receipt_path"] = json!(receipt_path.display().to_string());
+        value["metrics"] = json!({
+            "rounds": rounds.len(),
+            "ms": total_totals.ms,
+            "est_tokens": total_totals.est_tokens,
+            "est_tokens_in": total_totals.est_tokens_in,
+            "est_tokens_out": total_totals.est_tokens_out,
+            "calls": total_totals.calls,
+            "stopped_reason": stopped_reason,
+            "budget_tokens": opts.budget_tokens,
+            "digest_chars": digest_chars,
+        });
+        println!("{}", serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string()));
+        return 0;
+    }
+
+    if !until_done {
+        println!("Free Council — {} — {} seats, {} answered", receipt.timestamp_utc, receipt.seats_total, answered);
+        for (i, r) in receipt.results.iter().enumerate() {
+            let status = r.status.map(|c| format!("HTTP {c}")).unwrap_or_else(|| "no status".to_string());
+            println!("\n[{}/{}] {} · {} · {} · {} ms", i + 1, receipt.seats_total, r.seat, r.model, status, r.ms);
+            match (&r.answer, &r.error) {
+                (Some(a), _) => println!("  {}", clip_chars(&a.replace('\n', " "), 600)),
+                (None, Some(e)) => println!("  ERROR: {e}"),
+                (None, None) => println!("  ERROR: no answer and no error recorded"),
+            }
+        }
+        println!();
+        if single_model {
+            let why = if answered == 0 {
+                "0 seats answered — there is no model answer, and nothing here is a consensus."
+            } else {
+                "Only 1 seat answered — this is ONE model's answer, not a consensus."
+            };
+            println!("============================================================");
+            println!("SINGLE-MODEL");
+            println!("{why}");
+            println!("============================================================");
+        } else {
+            for line in synthesis(&receipt.results) {
+                println!("{line}");
+            }
+            println!("Full answers: receipt below. Agreement is not implied.");
+        }
+        println!(
+            "metrics: rounds={} stopped={} wall_ms={} est_tokens={} (in={} out={}) calls={}",
+            rounds.len(),
+            stopped_reason,
+            total_ms,
+            est_total,
+            est_in,
+            est_out,
+            calls
+        );
+        println!("Receipt: {}", receipt_path.display());
+    } else {
+        println!(
+            "Free Council — {} — rounds {} (max {}), stopped={}, {} est tokens, {} ms",
+            receipt.timestamp_utc,
+            rounds.len(),
+            rounds_limit,
+            stopped_reason,
+            est_total,
+            total_ms
+        );
+        for rnd in &rounds {
+            println!("\n--- ROUND {} of {} ---", rnd.round, rounds_limit);
+            for r in &rnd.selected {
+                let status = if r.ok { format!("ok {}ms", r.ms) } else { "failed".to_string() };
+                println!("  {} · {} · {} · est_tokens={}", r.seat, r.model, status, r.est_tokens_in + r.est_tokens_out);
+                if let Some(err) = &r.error {
+                    println!("    ERROR: {err}");
+                }
+            }
+            if rnd.chair.ok {
+                let verdict = rnd.chair.verdict.as_deref().unwrap_or("none");
+                println!(
+                    "  CHAIR {} · {} · verdict={} gaps={} next={}",
+                    rnd.chair.seat,
+                    rnd.chair.model,
+                    verdict,
+                    rnd.chair.gaps.len(),
+                    rnd.chair.next.len()
+                );
+            }
+        }
+        if let Some(ans) = &receipt.final_answer {
+            println!("\nFINAL ANSWER (stopped={stopped_reason})\n{}", clip_chars(ans, 8000));
+        }
+        println!(
+            "savings: {}",
+            if until_done && stopped_reason == "done" { "short-circuited (verdict DONE)" } else { "stopped by cap" }
+        );
+        println!("Receipt: {}", receipt_path.display());
     }
     0
 }
@@ -534,5 +1191,43 @@ mod tests {
         assert_eq!(opening_sentence("Hi all. Second sentence."), "Hi all");
         assert_eq!(opening_sentence("  First line\nsecond line"), "First line");
         assert_eq!(opening_sentence("[reasoning trace] we need five words. ok"), "reasoning trace] we need five words");
+    }
+
+    #[test]
+    fn verdict_gaps_and_next_are_parsed() {
+        let p = parse_verdict(
+            "Final synthesis.\n\nVERDICT: CONTINUE\nGAPS:\n- missing cost detail\nNEXT:\n- google-ai-studio: answer the cost detail\n",
+        );
+        assert_eq!(p.verdict.as_deref(), Some("continue"));
+        assert_eq!(p.final_answer, "Final synthesis.");
+        assert_eq!(p.gaps, vec!["missing cost detail"]);
+        assert_eq!(p.next.len(), 1);
+        assert_eq!(p.next[0].seat, "google-ai-studio");
+        assert_eq!(p.next[0].task, "answer the cost detail");
+
+        let done = parse_verdict("Answer.\nVERDICT: DONE\nGAPS: none\nNEXT: none\n");
+        assert_eq!(done.verdict.as_deref(), Some("done"));
+        assert_eq!(done.final_answer, "Answer.");
+        assert!(done.gaps.is_empty() && done.next.is_empty());
+
+        let none = parse_verdict("plain answer");
+        assert_eq!(none.verdict, None);
+        assert_eq!(none.final_answer, "plain answer");
+    }
+
+    #[test]
+    fn brief_is_capped_and_carries_goal_criteria_seats_digest() {
+        let seats = vec!["openrouter".to_string(), "google-ai-studio".to_string()];
+        let brief = build_brief("Why free?", "short answer", "ctx note", "R1 openrouter: cheap", &seats, 1200);
+        assert!(brief.contains("GOAL: Why free?"), "{brief}");
+        assert!(brief.contains("ACCEPTANCE: short answer"), "{brief}");
+        assert!(brief.contains("SEATS: openrouter, google-ai-studio"), "{brief}");
+        assert!(brief.contains("R1 openrouter: cheap"), "{brief}");
+        assert!(brief.contains("CONTEXT: ctx note"), "{brief}");
+        for max in [32usize, 90, 220] {
+            let capped =
+                build_brief(&"goal ".repeat(80), "crit", &"ctx ".repeat(80), &"digest ".repeat(80), &seats, max);
+            assert!(capped.chars().count() <= max, "max={max} got={}", capped.chars().count());
+        }
     }
 }

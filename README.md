@@ -159,6 +159,7 @@ it is keyless (OVHcloud) and its `/models` endpoint answers.
 
 ```sh
 free-council council "Say hi in five words" --max-seats 3 --timeout 90
+free-council council "Why are free seats cheap?" --done "names one provider cost detail" --max-rounds 4 --budget-tokens 20000 --json
 ```
 
 Each seat is asked on its own thread. If a free model answers 429, 404, 500 or an empty
@@ -166,6 +167,20 @@ body, the seat moves on to its next free model id (three tries, bounded by `--ti
 401/402/403 stop at once. Every attempt is recorded in
 `~/.hermes/free-council/receipts/<UTC timestamp>.json`; a new file is created each run, never
 an overwrite.
+
+**Until done (loop), budgeted.** `--until-done` or `--done "<criteria>"` adds a chair pass (the
+first successful seat of each round) that synthesises the answers and ends with
+`VERDICT: DONE|CONTINUE`, `GAPS:` and `NEXT:`. Prompts carry only a compact shared brief (goal,
+criteria, seat list, capped prior-findings digest ≤ `--digest-chars` = 1200 chars, and the context
+file clipped into the brief on round 1) plus gaps/task on later rounds — never full transcripts.
+On CONTINUE only the seats named in `NEXT` (matched by provider id or name; otherwise the
+previous ok seats) run again. Stops on DONE or a cap: `--max-rounds` (4), `--budget-tokens`
+(estimated chars/4 across all prompts+answers), `--max-seconds` (600); `stopped_reason` is
+`done|max_rounds|budget|timeout|no_answer`. `--json` prints the receipt JSON with per-round
+metrics (`rounds[].selected[].est_tokens_in/out`, `ms`, `chair.verdict/gaps/next/stopped_reason`,
+`totals`) and a `metrics` object; receipts gain `until_done`, `stopped_reason`, `final_answer`,
+`rounds[]` and `totals` while keeping the legacy `results` fields. Non-loop runs still make one
+call per seat (no chair call) and print the deterministic synthesis.
 
 <p align="center"><img src="docs/img/council.png" alt="free-council council: 3 seats, 2 answered, deterministic synthesis" width="720"></p>
 

@@ -189,6 +189,8 @@ hermes -p free-openrouter -z "Say hi in five words"
 
 ```sh
 free-council council "<question>" [--context FILE] [--max-seats N] [--timeout SECS]
+  [--json] [--until-done] [--done CRITERIA] [--max-rounds 4] [--budget-tokens 0]
+  [--digest-chars 1200] [--max-seconds 600]
 ```
 
 - Builds seats from the current state (run `refresh` first so OpenRouter has model ids).
@@ -199,6 +201,18 @@ free-council council "<question>" [--context FILE] [--max-seats N] [--timeout SE
 - `--context FILE` appends `\n\nContext:\n<file>` to the question (capped at 120,000
   characters, marked with `[context truncated ...]`). Unreadable file → exit 2.
 - No ready seats → message on stderr, exit 2.
+- `--json` prints the receipt JSON (with `rounds`, `totals`, `metrics`, `receipt_path`) instead
+  of the human summary; keys stay redacted.
+- `--until-done` (or `--done "<criteria>"`) loops rounds. Each prompt carries a compact shared
+  brief (goal, acceptance criteria, seat names, capped prior-findings digest and round-1 context
+  clipped to `--digest-chars`, default 1200) plus gaps and the seat's task on later rounds —
+  never full transcripts. The first successful seat of each round is called again as chair and
+  must end with `VERDICT: DONE|CONTINUE`, `GAPS:` and `NEXT:`. On CONTINUE only the seats named
+  in `NEXT` (provider id or name; fallback: previous ok seats, max 2) run next. Stops on DONE or
+  a cap: `--max-rounds` (4), `--budget-tokens` (estimated tokens = chars/4 across all prompts
+  and answers; 0 = no cap), `--max-seconds` (overall wall cap, default 600). `stopped_reason` is
+  `done|max_rounds|budget|timeout|no_answer`. Non-loop runs make exactly one call per seat and
+  keep the deterministic synthesis (no chair call).
 
 Each seat runs on its own thread (`std::thread::scope`). For a seat:
 

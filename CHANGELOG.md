@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `council` gains an optional **until-done loop** and budget controls: `--until-done` (implied by
+  `--done "<criteria>"`), `--max-rounds 4`, `--budget-tokens 0` (estimated tokens = chars/4 across
+  prompts+answers), `--digest-chars 1200`, `--max-seconds 600`. Each round asks its seats in
+  parallel; the first successful seat chairs a synthesis ending in `VERDICT: DONE|CONTINUE`,
+  `GAPS:` and `NEXT:`; CONTINUE asks only the NEXT-named seats (fallback: previous ok seats) with
+  a compact shared brief + gaps, never full transcripts. Stop reasons: `done|max_rounds|budget|
+  timeout|no_answer`. `--json` prints the receipt with `metrics`, `rounds[]` (seat, model, ok, ms,
+  est_tokens_in/out, chair verdict/gaps/next/stopped_reason, per-round totals), `totals` and
+  `receipt_path`; receipts add `until_done`, `stopped_reason`, `final_answer`, `rounds`, `totals`
+  and per-run `metrics` while non-loop runs keep one call per seat and deterministic synthesis.
+- Tests: 35 unit (verdict parsing, brief cap) + 13 integration (json metrics, until-done loop with
+  chair on first successful seat, max_rounds/budget caps) = 48 tests.
+- Docs: until-done, budget, json/metrics in README, MANUAL, CHANGELOG and the repo skill.
+
 ## 0.1.0 (18 Dec 2026)
 
 First release. One Rust binary: `free-council`.

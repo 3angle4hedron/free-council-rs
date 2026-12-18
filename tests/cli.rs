@@ -760,3 +760,255 @@ fn council_with_no_seats_exits_two() {
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr_of(&out).contains("No ready seats with a free model id"), "{}", stderr_of(&out));
 }
+
+fn council_env(home: &Path, name: &str) -> (String, String, String) {
+    let or_key = format!("sk-or-co{}retch-{}", "uncil-lo", name);
+    let google_key = format!("AIza-council-loop-{name}");
+    write_env_file(&home.join(".hermes/.env"), &format!("OPENROUTER_API_KEY={or_key}\n"));
+    write_env_file(&home.join(".hermes/profiles/eni/.env"), &format!("GOOGLE_API_KEY={google_key}\n"));
+    (or_key, google_key, models_url_for(home))
+}
+
+fn models_url_for(_home: &Path) -> String {
+    let models_base = spawn_models_mock(Arc::new(Mutex::new(models_body(&default_models()))));
+    format!("{models_base}/models")
+}
+
+#[test]
+fn council_json_has_metrics_and_rounds_for_one_round() {
+    let home = temp_home("council-json");
+    let (or_key, google_key, models_url) = council_env(&home, "json");
+    type SeenCall = (String, String, String);
+    let seen: Arc<Mutex<Vec<SeenCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_chat = seen.clone();
+    let chat_base = spawn_mock(move |req, body, headers| {
+        let auth = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        seen_chat.lock().unwrap().push((req.to_string(), auth, body.to_string()));
+        if req.starts_with("POST /or/chat/completions") {
+            (200, json!({"choices":[{"message":{"role":"assistant","content":"Hello from openrouter."}}]}).to_string())
+        } else if req.starts_with("POST /google/chat/completions") {
+            (200, json!({"choices":[{"message":{"role":"assistant","content":"Hello from google."}}]}).to_string())
+        } else {
+            (404, "{}".to_string())
+        }
+    });
+    let or_base = format!("{chat_base}/or");
+    let google_base = format!("{chat_base}/google");
+    let envs = [
+        ("FREE_COUNCIL_OPENROUTER_MODELS_URL", models_url.as_str()),
+        ("FREE_COUNCIL_BASE_URL_OPENROUTER", or_base.as_str()),
+        ("FREE_COUNCIL_BASE_URL_GOOGLE_AI_STUDIO", google_base.as_str()),
+        ("FREE_COUNCIL_BASE_URL_OVHCLOUD_AI_ENDPOINTS", "http://127.0.0.1:9/v1"),
+    ];
+    assert!(run_cli(&home, &["refresh"], &envs).status.success());
+    let out = run_cli(&home, &["council", "Say hi", "--max-seats", "2", "--timeout", "10", "--json"], &envs);
+    let text = stdout_of(&out);
+    assert!(out.status.success(), "{text}{}", stderr_of(&out));
+    let receipt: Value = serde_json::from_str(&text).expect("council --json receipt");
+    assert_eq!(receipt["until_done"], false);
+    assert_eq!(receipt["stopped_reason"], "done");
+    assert_eq!(receipt["metrics"]["rounds"], 1);
+    assert!(receipt["metrics"]["est_tokens"].as_u64().unwrap() > 0);
+    assert_eq!(receipt["metrics"]["stopped_reason"], "done");
+    assert!(receipt["totals"]["est_tokens"].as_u64().unwrap() > 0, "{text}");
+    assert!(receipt["totals"]["ms"].as_u64().unwrap() > 0, "{text}");
+    let rounds = receipt["rounds"].as_array().unwrap();
+    assert_eq!(rounds.len(), 1);
+    assert_eq!(rounds[0]["selected"].as_array().unwrap().len(), 2);
+    assert!(rounds[0]["selected"][0]["est_tokens_in"].as_u64().unwrap() > 0);
+    assert!(rounds[0]["selected"][0]["est_tokens_out"].as_u64().unwrap() > 0);
+    assert_eq!(receipt["schema"], 1);
+    assert!(receipt["receipt_path"].as_str().unwrap().len() > 5);
+    assert!(!text.contains(&or_key) && !text.contains(&google_key), "keys leaked to json output");
+    assert_eq!(seen.lock().unwrap().len(), 2, "non-loop council calls each seat once, no chair call");
+}
+
+#[test]
+fn council_until_done_loops_only_gap_seats_and_stops_on_verdict_done() {
+    let home = temp_home("council-loop");
+    let (or_key, _google_key, models_url) = council_env(&home, "loop");
+    type SeenCall = (String, String, String);
+    let seen: Arc<Mutex<Vec<SeenCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_chat = seen.clone();
+    let chat_base = spawn_mock(move |req, body, headers| {
+        let auth = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        seen_chat.lock().unwrap().push((req.to_string(), auth, body.to_string()));
+        let chair = body.contains("You are the chair");
+        let round2 = body.contains("COUNCIL ROUND 2/4") || body.contains("ROUND 2/4.");
+        if chair && round2 {
+            return (
+                200,
+                json!({"choices":[{"message":{"role":"assistant","content":"Final synthesis: free seats are cheap.\n\nVERDICT: DONE\nGAPS: none\nNEXT: none\n"}}]})
+                    .to_string(),
+            );
+        }
+        if chair {
+            return (
+                200,
+                json!({"choices":[{"message":{"role":"assistant","content":"Round 1 partial synthesis.\n\nVERDICT: CONTINUE\nGAPS:\n- missing local cost detail\nNEXT:\n- google-ai-studio: answer the local cost detail\n"}}]})
+                    .to_string(),
+            );
+        }
+        if req.starts_with("POST /or/chat/completions") {
+            (
+                200,
+                json!({"choices":[{"message":{"role":"assistant","content":"Openrouter round1 answer."}}]}).to_string(),
+            )
+        } else if req.starts_with("POST /google/chat/completions") {
+            if round2 {
+                (200, json!({"choices":[{"message":{"role":"assistant","content":"Google round2: local cost detail closed."}}]}).to_string())
+            } else {
+                (
+                    200,
+                    json!({"choices":[{"message":{"role":"assistant","content":"Google round1 answer."}}]}).to_string(),
+                )
+            }
+        } else {
+            (404, "{}".to_string())
+        }
+    });
+    let or_base = format!("{chat_base}/or");
+    let google_base = format!("{chat_base}/google");
+    let envs = [
+        ("FREE_COUNCIL_OPENROUTER_MODELS_URL", models_url.as_str()),
+        ("FREE_COUNCIL_BASE_URL_OPENROUTER", or_base.as_str()),
+        ("FREE_COUNCIL_BASE_URL_GOOGLE_AI_STUDIO", google_base.as_str()),
+        ("FREE_COUNCIL_BASE_URL_OVHCLOUD_AI_ENDPOINTS", "http://127.0.0.1:9/v1"),
+    ];
+    assert!(run_cli(&home, &["refresh"], &envs).status.success());
+
+    let out = run_cli(
+        &home,
+        &[
+            "council",
+            "Why are free models cheap?",
+            "--max-seats",
+            "2",
+            "--timeout",
+            "10",
+            "--until-done",
+            "--done",
+            "include the local cost detail",
+            "--max-rounds",
+            "4",
+            "--json",
+        ],
+        &envs,
+    );
+    let text = stdout_of(&out);
+    assert!(out.status.success(), "{text}{}", stderr_of(&out));
+    let receipt: Value = serde_json::from_str(&text).expect("loop json");
+    assert_eq!(receipt["until_done"], true);
+    assert_eq!(receipt["stopped_reason"], "done");
+    assert!(receipt["final_answer"].as_str().unwrap().contains("Final synthesis: free seats are cheap."), "{text}");
+    let rounds = receipt["rounds"].as_array().unwrap();
+    assert_eq!(rounds.len(), 2, "{text}");
+    assert_eq!(rounds[0]["selected"].as_array().unwrap().len(), 2);
+    assert_eq!(rounds[0]["chair"]["verdict"], "continue");
+    assert_eq!(rounds[0]["chair"]["gaps"][0], "missing local cost detail");
+    assert_eq!(rounds[1]["selected"].as_array().unwrap().len(), 1, "round 2 asks only the NEXT seat");
+    assert_eq!(rounds[1]["selected"][0]["seat"], "google-ai-studio");
+    assert_eq!(rounds[1]["chair"]["verdict"], "done");
+    assert_eq!(rounds[1]["chair"]["stopped_reason"], "done");
+    assert!(receipt["totals"]["est_tokens"].as_u64().unwrap() > 0);
+
+    let calls = seen.lock().unwrap().clone();
+    assert_eq!(calls.len(), 5, "round1 2 seats + chair, round2 google + chair: {calls:?}");
+    let round2_call = calls
+        .iter()
+        .find(|(req, _, body)| req.starts_with("POST /google/") && body.contains("COUNCIL ROUND 2/4"))
+        .expect("round 2 google prompt");
+    assert!(round2_call.2.contains("GAPS TO CLOSE"), "{}", round2_call.2);
+    assert!(round2_call.2.contains("YOUR TASK: answer the local cost detail"), "{}", round2_call.2);
+    assert!(round2_call.2.contains("R1 openrouter: Openrouter round1 answer."), "digest in brief: {}", round2_call.2);
+    let chair_call = calls
+        .iter()
+        .find(|(_, _, body)| body.contains("You are the chair") && body.contains("ROUND 1/4"))
+        .expect("chair prompt");
+    assert!(chair_call.2.contains("VERDICT: DONE|CONTINUE"), "{}", chair_call.2);
+    assert!(!text.contains(&or_key), "key leaked");
+}
+
+#[test]
+fn council_until_done_stops_on_max_rounds_and_budget() {
+    let home = temp_home("council-caps");
+    let (_or_key, _google_key, models_url) = council_env(&home, "caps");
+    let chat_base = spawn_mock(|req, body, _headers| {
+        if body.contains("You are the chair") {
+            (
+                200,
+                json!({"choices":[{"message":{"role":"assistant","content":"Draft.\n\nVERDICT: CONTINUE\nGAPS:\n- still open\nNEXT:\n- openrouter: dig deeper\n"}}]})
+                    .to_string(),
+            )
+        } else if req.starts_with("POST /or/chat/completions") {
+            (200, json!({"choices":[{"message":{"role":"assistant","content":"Openrouter keeps going."}}]}).to_string())
+        } else if req.starts_with("POST /google/chat/completions") {
+            (200, json!({"choices":[{"message":{"role":"assistant","content":"Google keeps going."}}]}).to_string())
+        } else {
+            (404, "{}".to_string())
+        }
+    });
+    let or_base = format!("{chat_base}/or");
+    let google_base = format!("{chat_base}/google");
+    let envs = [
+        ("FREE_COUNCIL_OPENROUTER_MODELS_URL", models_url.as_str()),
+        ("FREE_COUNCIL_BASE_URL_OPENROUTER", or_base.as_str()),
+        ("FREE_COUNCIL_BASE_URL_GOOGLE_AI_STUDIO", google_base.as_str()),
+        ("FREE_COUNCIL_BASE_URL_OVHCLOUD_AI_ENDPOINTS", "http://127.0.0.1:9/v1"),
+    ];
+    assert!(run_cli(&home, &["refresh"], &envs).status.success());
+
+    let out = run_cli(
+        &home,
+        &[
+            "council",
+            "Explain free seats",
+            "--max-seats",
+            "2",
+            "--timeout",
+            "10",
+            "--until-done",
+            "--max-rounds",
+            "2",
+            "--json",
+        ],
+        &envs,
+    );
+    let text = stdout_of(&out);
+    assert!(out.status.success(), "{text}{}", stderr_of(&out));
+    let receipt: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(receipt["stopped_reason"], "max_rounds");
+    assert_eq!(receipt["rounds"].as_array().unwrap().len(), 2);
+
+    let out = run_cli(
+        &home,
+        &[
+            "council",
+            "Explain free seats",
+            "--max-seats",
+            "2",
+            "--timeout",
+            "10",
+            "--until-done",
+            "--max-rounds",
+            "3",
+            "--budget-tokens",
+            "10",
+            "--json",
+        ],
+        &envs,
+    );
+    let text = stdout_of(&out);
+    assert!(out.status.success(), "{text}{}", stderr_of(&out));
+    let receipt: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(receipt["stopped_reason"], "budget", "{text}");
+    assert_eq!(receipt["rounds"].as_array().unwrap().len(), 1);
+}

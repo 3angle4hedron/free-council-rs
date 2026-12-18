@@ -57,6 +57,27 @@ enum Command {
         /// Per-seat timeout in seconds
         #[arg(long, default_value_t = 45)]
         timeout: u64,
+        /// print the receipt JSON (with metrics) instead of the human summary
+        #[arg(long)]
+        json: bool,
+        /// loop rounds until the chair verdict is DONE or a cap is hit
+        #[arg(long)]
+        until_done: bool,
+        /// acceptance criteria for the until-done loop; implies --until-done
+        #[arg(long, default_value = "")]
+        done: String,
+        /// maximum rounds when --until-done is on
+        #[arg(long, default_value_t = 4)]
+        max_rounds: usize,
+        /// estimated token cap across all prompts and answers (0 = no cap)
+        #[arg(long, default_value_t = 0)]
+        budget_tokens: u64,
+        /// cap the compact shared brief in characters
+        #[arg(long, default_value_t = 1200)]
+        digest_chars: usize,
+        /// overall time cap for the whole council run, in seconds
+        #[arg(long, default_value_t = 600)]
+        max_seconds: u64,
     },
     /// Refresh and print today's new free suggestions
     Daily,
@@ -78,9 +99,31 @@ fn main() {
         Command::Serve { port, bind, token } => server::run(port, &bind, token),
         Command::Seats { action: SeatsAction::List } => cmd_seats_list(),
         Command::Seats { action: SeatsAction::Sync } => cmd_seats_sync(),
-        Command::Council { question, context, max_seats, timeout } => {
-            council::run(&question, context.as_deref().and_then(|p| p.to_str()), max_seats, timeout)
-        }
+        Command::Council {
+            question,
+            context,
+            max_seats,
+            timeout,
+            json,
+            until_done,
+            done,
+            max_rounds,
+            budget_tokens,
+            digest_chars,
+            max_seconds,
+        } => council::run(&council::CouncilOpts {
+            question,
+            context_file: context.as_deref().and_then(|p| p.to_str()).map(String::from),
+            max_seats,
+            timeout_secs: timeout,
+            json,
+            until_done,
+            done,
+            max_rounds,
+            budget_tokens,
+            digest_chars,
+            max_seconds,
+        }),
     };
     std::process::exit(code);
 }
