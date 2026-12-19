@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/hero.svg" width="1200" alt="free-council-rs — free LLM tracker and council runner">
+
 <pre>
 █▀▀ █▀█ █▀▀ █▀▀ ░ █▀▀ █▀█ █░█ █▄░█ █▀▀ ▀█▀ █ █░░
 █░░ █▀▄ ██▄ ██▄ ░ █▄▄ █▄█ █▄█ █░▀█ █▄▄ ░█░ █ █▄▄
