@@ -14,6 +14,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Permissions for `.env` files written by this tool.
+#[cfg(unix)]
 pub const ENV_MODE: u32 = 0o600;
 
 /// A key found in an env file. `source` is home-relative where possible.
@@ -247,8 +248,11 @@ mod tests {
         let replaced = upsert_var(&path, "GROQ_API_KEY", "gsk_test_1234").unwrap();
         assert!(!replaced);
         assert_eq!(lookup_in_file(&path, "GROQ_API_KEY").as_deref(), Some("gsk_test_1234"));
-        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -269,8 +273,11 @@ mod tests {
         assert!(!upsert_var(&path, "GROQ_API_KEY", "gsk_appended").unwrap());
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.ends_with("GOOGLE_API_KEY=keep\nGROQ_API_KEY=gsk_appended\n"));
-        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
