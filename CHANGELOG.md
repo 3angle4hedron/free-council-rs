@@ -15,6 +15,10 @@
 - Tests: 35 unit (verdict parsing, brief cap) + 13 integration (json metrics, until-done loop with
   chair on first successful seat, max_rounds/budget caps) = 48 tests.
 - Docs: until-done, budget, json/metrics in README, MANUAL, CHANGELOG and the repo skill.
+- Catalog: model ids filled in for the four seats that shipped with an empty list (read live from
+  each provider's `GET /v1/models` on 2026-12-19): Vercel AI Gateway (6 models priced at $0),
+  Cohere (8 chat ids), Scaleway (6 chat ids), Cerebras (3 ids). `seats list` now reports all 13
+  providers ready once their key sits in `~/.hermes/.env`.
 
 ## 0.1.0 (18 Dec 2026)
 
