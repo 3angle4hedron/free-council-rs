@@ -9,6 +9,7 @@ use crate::state;
 use std::fs;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -181,13 +182,23 @@ pub fn upsert_var(path: &Path, key: &str, value: &str) -> io::Result<bool> {
     }
     let tmp = tmp_path(path);
     {
-        let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(ENV_MODE).open(&tmp)?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        opts.mode(ENV_MODE);
+        let mut file = opts.open(&tmp)?;
         file.write_all(out.as_bytes())?;
         file.sync_all().ok();
     }
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(ENV_MODE))?;
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(ENV_MODE))?;
+    }
     fs::rename(&tmp, path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(ENV_MODE))?;
+    #[cfg(unix)]
+    {
+        fs::set_permissions(path, fs::Permissions::from_mode(ENV_MODE))?;
+    }
     Ok(replaced)
 }
 
