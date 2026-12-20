@@ -3,6 +3,7 @@
 use crate::catalog;
 use crate::date;
 use crate::envfile;
+use crate::policy;
 use crate::seats::{self, Seat};
 use crate::state;
 use serde::{Deserialize, Serialize};
@@ -302,16 +303,7 @@ fn ask_once(seat: &Seat, model: &str, prompt: &str, key: Option<&str>, timeout: 
 /// Auth/billing failures (401/402/403) are final; rate limits, missing models, server errors,
 /// transport errors and empty answers move on to the next model.
 fn retryable(item: &ReceiptItem) -> bool {
-    if item.ok {
-        return false;
-    }
-    match item.status {
-        Some(401) | Some(402) | Some(403) => false,
-        Some(code) if code >= 500 => true,
-        Some(200) | Some(400) | Some(404) | Some(408) | Some(429) => true,
-        None => true,
-        Some(_) => false,
-    }
+    policy::retryable(item.ok, item.status)
 }
 
 /// Ask one seat, falling back to the next free model id on retryable failures.
@@ -322,11 +314,17 @@ fn ask(seat: &Seat, models: &[String], prompt: &str, key: Option<&str>, timeout_
     let mut tried: Vec<String> = Vec::new();
     let mut last: Option<ReceiptItem> = None;
 
-    for model in models.iter().take(MAX_ATTEMPTS) {
+    let mut index = 0usize;
+    while policy::next_model(
+        index,
+        models.len(),
+        MAX_ATTEMPTS,
+        last.is_some(),
+        deadline.saturating_duration_since(Instant::now()).as_millis() as u64,
+    ) {
+        let model = &models[index];
+        index += 1;
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if last.is_some() && remaining < Duration::from_millis(250) {
-            break;
-        }
         tried.push(model.clone());
         let item = ask_once(seat, model, prompt, key, remaining.max(Duration::from_millis(500)));
         let stop = !retryable(&item);
@@ -420,118 +418,15 @@ pub struct ParsedVerdict {
     pub final_answer: String,
 }
 
-fn strip_bullet(line: &str) -> String {
-    let t = line.trim();
-    let t = t.trim_start_matches(['-', '*', '•', '+', ' ']);
-    let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if !digits.is_empty() {
-        let rest = &t[digits.len()..];
-        if let Some(r) = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')')) {
-            return r.trim().to_string();
-        }
-    }
-    t.trim().to_string()
-}
-
-fn is_none_marker(s: &str) -> bool {
-    matches!(s.trim().trim_end_matches('.').to_ascii_lowercase().as_str(), "none" | "n/a" | "na" | "(none)")
-}
-
-fn parse_next_entry(raw: &str) -> Option<NextTask> {
-    let cleaned = strip_bullet(raw);
-    if cleaned.is_empty() || is_none_marker(&cleaned) {
-        return None;
-    }
-    let (seat, task) = if let Some((left, right)) = cleaned.split_once(':') {
-        (left.trim().trim_matches('`').trim(), right.trim().to_string())
-    } else {
-        let mut parts = cleaned.splitn(2, |c: char| c.is_whitespace() || c == '-');
-        let first = parts.next().unwrap_or("").trim();
-        (first, parts.next().unwrap_or("").trim_start_matches(['-', ':', ' ']).trim().to_string())
-    };
-    if seat.is_empty() || seat.chars().any(char::is_whitespace) || task.is_empty() {
-        return None;
-    }
-    Some(NextTask { seat: seat.to_string(), task })
-}
-
+/// Parse a chair answer through the shared decision core (`policy::parse_verdict`).
 pub fn parse_verdict(answer: &str) -> ParsedVerdict {
-    let lines: Vec<&str> = answer.lines().collect();
-    let mut verdict_idx = None;
-    let mut verdict = None;
-    for (i, line) in lines.iter().enumerate() {
-        let trimmed = line.trim().trim_start_matches(['#', '*', ' ', '-']);
-        if trimmed.len() < 8 || !trimmed[..8].eq_ignore_ascii_case("VERDICT:") {
-            continue;
-        }
-        let rest = trimmed[8..].trim().trim_start_matches('*').trim();
-        let word =
-            rest.split(|c: char| !c.is_ascii_alphanumeric()).find(|w| !w.is_empty()).unwrap_or("").to_ascii_uppercase();
-        verdict = match word.as_str() {
-            "DONE" => Some("done".to_string()),
-            "CONTINUE" => Some("continue".to_string()),
-            _ => None,
-        };
-        verdict_idx = Some(i);
-        break;
+    let pv = policy::parse_verdict(answer);
+    ParsedVerdict {
+        verdict: pv.verdict,
+        gaps: pv.gaps,
+        next: pv.next.into_iter().map(|n| NextTask { seat: n.seat, task: n.task }).collect(),
+        final_answer: pv.final_answer,
     }
-    let Some(vi) = verdict_idx else {
-        return ParsedVerdict { final_answer: answer.trim().to_string(), ..Default::default() };
-    };
-    let final_answer = lines[..vi].join("\n").trim().to_string();
-    let final_answer = if final_answer.is_empty() { answer.trim().to_string() } else { final_answer };
-    let mut gaps: Vec<String> = Vec::new();
-    let mut next: Vec<NextTask> = Vec::new();
-    let mut section: Option<&str> = None;
-    for line in lines.iter().skip(vi + 1) {
-        let trimmed = line.trim();
-        let upper = trimmed.trim_start_matches(['#', '*', ' ', '-']).to_ascii_uppercase();
-        if upper.starts_with("GAPS:") {
-            section = Some("gaps");
-            let rest = trimmed.trim_start_matches(['#', '*', ' ', '-']).trim_start_matches("GAPS:").trim();
-            let rest = rest.trim_start_matches(['*', ' ']).trim();
-            if !rest.is_empty() && !is_none_marker(rest) {
-                for part in rest.split(';') {
-                    let p_part = part.trim();
-                    if !p_part.is_empty() && !is_none_marker(p_part) {
-                        gaps.push(p_part.trim_start_matches(['-', '*', '•', ' ']).trim().to_string());
-                    }
-                }
-            }
-            continue;
-        }
-        if upper.starts_with("NEXT:") {
-            section = Some("next");
-            let rest = trimmed.trim_start_matches(['#', '*', ' ', '-']).trim_start_matches("NEXT:").trim();
-            let rest = rest.trim_start_matches(['*', ' ']).trim();
-            if !rest.is_empty() && !is_none_marker(rest) {
-                for part in rest.split(';') {
-                    if let Some(nt) = parse_next_entry(part) {
-                        next.push(nt);
-                    }
-                }
-            }
-            continue;
-        }
-        if trimmed.is_empty() {
-            continue;
-        }
-        match section {
-            Some("gaps") => {
-                let item = strip_bullet(trimmed);
-                if !item.is_empty() && !is_none_marker(&item) {
-                    gaps.push(item);
-                }
-            }
-            Some("next") => {
-                if let Some(nt) = parse_next_entry(trimmed) {
-                    next.push(nt);
-                }
-            }
-            _ => {}
-        }
-    }
-    ParsedVerdict { verdict, gaps, next, final_answer }
 }
 
 fn build_brief(
@@ -670,47 +565,12 @@ fn select_next(
     next_tasks: &[NextTask],
     gaps: &[String],
 ) -> (Vec<usize>, Vec<(String, String)>) {
-    let mut picked: Vec<usize> = Vec::new();
-    let mut tasks: Vec<(String, String)> = Vec::new();
-    for nt in next_tasks {
-        if let Some((idx, _)) = jobs
-            .iter()
-            .enumerate()
-            .find(|(_, (s, _))| s.provider.eq_ignore_ascii_case(&nt.seat) || s.name.eq_ignore_ascii_case(&nt.seat))
-        {
-            if !picked.contains(&idx) {
-                picked.push(idx);
-            }
-            let key = jobs[idx].0.provider.to_ascii_lowercase();
-            if let Some(existing) = tasks.iter_mut().find(|(k, _)| *k == key) {
-                if !existing.1.contains(&nt.task) {
-                    existing.1.push_str("; ");
-                    existing.1.push_str(&nt.task);
-                }
-            } else {
-                tasks.push((key, nt.task.clone()));
-            }
-        }
-    }
-    if picked.is_empty() {
-        // NEXT named no usable seat: fall back to the ok seats of the previous round (max 2).
-        for k in selected.iter().enumerate().filter(|(_, it)| it.ok).take(2).map(|(k, _)| k) {
-            let idx = selected_indices[k];
-            if !picked.contains(&idx) {
-                picked.push(idx);
-            }
-        }
-        if !picked.is_empty() && !gaps.is_empty() {
-            let gap_task = gaps[0].clone();
-            for idx in &picked {
-                let key = jobs[*idx].0.provider.to_ascii_lowercase();
-                if !tasks.iter().any(|(k, _)| *k == key) {
-                    tasks.push((key, gap_task.clone()));
-                }
-            }
-        }
-    }
-    (picked, tasks)
+    let job_refs: Vec<policy::Job> =
+        jobs.iter().map(|(s, _)| policy::Job { provider: s.provider.clone(), name: s.name.clone() }).collect();
+    let sel: Vec<(usize, bool)> = selected_indices.iter().zip(selected.iter()).map(|(idx, it)| (*idx, it.ok)).collect();
+    let tasks: Vec<policy::NextTask> =
+        next_tasks.iter().map(|nt| policy::NextTask { seat: nt.seat.clone(), task: nt.task.clone() }).collect();
+    policy::select_next(&job_refs, &sel, &tasks, gaps)
 }
 
 /// Run the council and print answers + receipt summary. Returns the process exit code.
@@ -897,18 +757,19 @@ pub fn run(opts: &CouncilOpts) -> i32 {
         let mut next_indices: Vec<usize> = Vec::new();
         let mut next_tasks: Vec<(String, String)> = Vec::new();
         let mut this_stop: Option<&'static str> = None;
-        if !until_done {
-            this_stop = Some(if any_ok { "done" } else { "no_answer" });
-        } else if chair.verdict.as_deref() == Some("done") {
-            this_stop = Some("done");
-        } else if deadline_secs(deadline).is_none() {
-            this_stop = Some("timeout");
-        } else if !any_ok || !chair.ok || chair.verdict.is_none() {
-            this_stop = Some("no_answer");
-        } else if round_no >= rounds_limit {
-            this_stop = Some("max_rounds");
-        } else if opts.budget_tokens > 0 && running_tokens >= opts.budget_tokens {
-            this_stop = Some("budget");
+        let reason = policy::stop_reason(
+            until_done,
+            any_ok,
+            chair.ok,
+            chair.verdict.as_deref(),
+            deadline_secs(deadline).is_none(),
+            round_no,
+            rounds_limit,
+            running_tokens,
+            opts.budget_tokens,
+        );
+        if reason != "continue" {
+            this_stop = Some(reason);
         } else {
             let (picked, tasks) = select_next(&jobs, &selection, &last_items, &chair.next, &chair.gaps);
             if picked.is_empty() {

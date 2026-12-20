@@ -1,0 +1,813 @@
+// Rattle build of the free-council council decisions. Same `FC1` wire format
+// and the same answers as the pure-Rust twin in ../twin/src/policy.rs: both
+// must answer every row of ../vectors/policy-v1.tsv identically and agree on
+// the differential sweep.
+// Rust dialect built with `rattle build --unproved`, so no proof is checked
+// and no functional-correctness theorem is claimed.
+//
+// The pure slice: the retry policy, the per-seat model fallback loop, the
+// until-done round stop decision, the chair verdict parse (VERDICT / GAPS /
+// NEXT) and the next-round seat selection. HTTP calls, threads, receipts,
+// prompts, synthesis, files and CLI wiring stay in Rust.
+
+#![dialect(Rust)]
+
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+const MAX_INPUT: usize = 1 << 20;
+const MAX_ATTEMPTS: usize = 3;
+const MIN_REMAINING_MS: u64 = 250;
+
+// ---------------------------------------------------------------- decisions
+
+fn retryable(ok: bool, status: Option<u16>) -> bool {
+    if ok {
+        return false;
+    }
+    match status {
+        Some(401) => false,
+        Some(402) => false,
+        Some(403) => false,
+        Some(code) => {
+            if code >= 500 {
+                true
+            } else if code == 200 || code == 400 || code == 404 || code == 408 || code == 429 {
+                true
+            } else {
+                false
+            }
+        }
+        None => true,
+    }
+}
+
+fn next_model(index: usize, models_len: usize, max_attempts: usize, has_last: bool, remaining_ms: u64) -> bool {
+    if index >= models_len || index >= max_attempts {
+        return false;
+    }
+    if has_last && remaining_ms < MIN_REMAINING_MS {
+        return false;
+    }
+    true
+}
+
+fn stop_reason(
+    until_done: bool,
+    any_ok: bool,
+    chair_ok: bool,
+    verdict: Option<&str>,
+    deadline_expired: bool,
+    round: usize,
+    rounds_limit: usize,
+    running_tokens: u64,
+    budget_tokens: u64,
+) -> &'static str {
+    if !until_done {
+        return if any_ok { "done" } else { "no_answer" };
+    }
+    match verdict {
+        Some("done") => return "done",
+        _ => {}
+    }
+    if deadline_expired {
+        return "timeout";
+    }
+    if !any_ok || !chair_ok || verdict.is_none() {
+        return "no_answer";
+    }
+    if round >= rounds_limit {
+        return "max_rounds";
+    }
+    if budget_tokens > 0 && running_tokens >= budget_tokens {
+        return "budget";
+    }
+    "continue"
+}
+
+// ---------------------------------------------------------------- verdict parse
+
+struct NextTask {
+    seat: String,
+    task: String,
+}
+
+struct ParsedVerdict {
+    verdict: Option<String>,
+    gaps: Vec<String>,
+    next: Vec<NextTask>,
+    final_answer: String,
+}
+
+fn drop_prefix(s: &str, n: usize) -> String {
+    let mut out = String::new();
+    let mut i = 0usize;
+    for c in s.chars() {
+        if i >= n {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn starts_verdict(s: &str) -> bool {
+    let key = "verdict:";
+    let mut i = 0usize;
+    for c in s.chars() {
+        if i >= 8 {
+            break;
+        }
+        if c.is_ascii_uppercase() {
+            if (c as u8) + 32 != key.as_bytes()[i] {
+                return false;
+            }
+        } else if (c as u8) != key.as_bytes()[i] {
+            return false;
+        }
+        i += 1;
+    }
+    i == 8
+}
+
+fn strip_bullet(line: &str) -> String {
+    let t = line.trim();
+    let t = t.trim_start_matches(['-', '*', '+', ' ']);
+    let mut digits = String::new();
+    for c in t.chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+        } else {
+            break;
+        }
+    }
+    if !digits.is_empty() {
+        let rest = drop_prefix(t, digits.len());
+        let mut r: Option<&str> = rest.as_str().strip_prefix('.');
+        if r.is_none() {
+            r = rest.as_str().strip_prefix(')');
+        }
+        match r {
+            Some(x) => return x.trim().to_string(),
+            None => {}
+        }
+    }
+    t.trim().to_string()
+}
+
+fn is_none_marker(s: &str) -> bool {
+    let low = s.trim().trim_end_matches('.').to_ascii_lowercase();
+    low == "none" || low == "n/a" || low == "na" || low == "(none)"
+}
+
+fn split_seat_task(s: &str) -> (String, String) {
+    let chars: Vec<char> = s.chars().collect();
+    let mut first = String::new();
+    let mut i = 0usize;
+    while i < chars.len() && !chars[i].is_whitespace() && chars[i] != '-' {
+        first.push(chars[i]);
+        i += 1;
+    }
+    let mut rest = String::new();
+    if i < chars.len() {
+        let mut j = i + 1;
+        while j < chars.len() {
+            rest.push(chars[j]);
+            j += 1;
+        }
+    }
+    (first, rest)
+}
+
+fn parse_next_entry(raw: &str) -> Option<NextTask> {
+    let cleaned = strip_bullet(raw);
+    if cleaned.is_empty() || is_none_marker(cleaned.as_str()) {
+        return None;
+    }
+    let mut seat = String::new();
+    let mut task = String::new();
+    match cleaned.as_str().split_once(':') {
+        Some((left, right)) => {
+            seat = left.trim().trim_matches('`').trim().to_string();
+            task = right.trim().to_string();
+        }
+        None => {
+            let (first, rest) = split_seat_task(cleaned.as_str());
+            seat = first.trim().to_string();
+            task = rest.trim_start_matches(['-', ':', ' ']).trim().to_string();
+        }
+    }
+    let mut has_ws = false;
+    for c in seat.chars() {
+        if c.is_whitespace() {
+            has_ws = true;
+        }
+    }
+    if seat.is_empty() || has_ws || task.is_empty() {
+        return None;
+    }
+    Some(NextTask { seat, task })
+}
+
+fn parse_verdict(answer: &str) -> ParsedVerdict {
+    let lines: Vec<&str> = answer.lines().collect();
+    let mut verdict_idx: Option<usize> = None;
+    let mut verdict: Option<String> = None;
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim().trim_start_matches(['#', '*', ' ', '-']);
+        if trimmed.len() >= 8 && starts_verdict(trimmed) {
+            let rest0 = drop_prefix(trimmed, 8);
+            let rest = rest0.trim().trim_start_matches('*').trim();
+            let mut word = String::new();
+            let mut started = false;
+            for c in rest.chars() {
+                if c.is_ascii_alphanumeric() {
+                    started = true;
+                    if c.is_ascii_lowercase() {
+                        word.push(((c as u8) - 32) as char);
+                    } else {
+                        word.push(c);
+                    }
+                } else if started {
+                    break;
+                }
+            }
+            verdict = if word == "DONE" {
+                Some("done".to_string())
+            } else if word == "CONTINUE" {
+                Some("continue".to_string())
+            } else {
+                None
+            };
+            verdict_idx = Some(i);
+            break;
+        }
+        i += 1;
+    }
+    let vi = match verdict_idx {
+        Some(v) => v,
+        None => {
+            return ParsedVerdict {
+                verdict: None,
+                gaps: Vec::new(),
+                next: Vec::new(),
+                final_answer: answer.trim().to_string(),
+            };
+        }
+    };
+    let mut final_answer = String::new();
+    let mut fi = 0usize;
+    while fi < vi {
+        if fi > 0 {
+            final_answer.push('\n');
+        }
+        final_answer.push_str(lines[fi]);
+        fi += 1;
+    }
+    let mut final_answer = final_answer.trim().to_string();
+    if final_answer.is_empty() {
+        final_answer = answer.trim().to_string();
+    }
+    let mut gaps: Vec<String> = Vec::new();
+    let mut next: Vec<NextTask> = Vec::new();
+    let mut section = 0u8;
+    let mut li = vi + 1;
+    while li < lines.len() {
+        let line = lines[li];
+        li += 1;
+        let trimmed = line.trim();
+        let upper = trimmed.trim_start_matches(['#', '*', ' ', '-']).to_ascii_uppercase();
+        if upper.starts_with("GAPS:") {
+            section = 1;
+            let rest = trimmed.trim_start_matches(['#', '*', ' ', '-']).trim_start_matches("GAPS:").trim();
+            let rest = rest.trim_start_matches(['*', ' ']).trim();
+            if !rest.is_empty() && !is_none_marker(rest) {
+                for part in rest.split(';') {
+                    let p_part = part.trim();
+                    if !p_part.is_empty() && !is_none_marker(p_part) {
+                        gaps.push(p_part.trim_start_matches(['-', '*', ' ']).trim().to_string());
+                    }
+                }
+            }
+            continue;
+        }
+        if upper.starts_with("NEXT:") {
+            section = 2;
+            let rest = trimmed.trim_start_matches(['#', '*', ' ', '-']).trim_start_matches("NEXT:").trim();
+            let rest = rest.trim_start_matches(['*', ' ']).trim();
+            if !rest.is_empty() && !is_none_marker(rest) {
+                for part in rest.split(';') {
+                    match parse_next_entry(part) {
+                        Some(nt) => next.push(nt),
+                        None => {}
+                    }
+                }
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if section == 1 {
+            let item = strip_bullet(trimmed);
+            if !item.is_empty() && !is_none_marker(item.as_str()) {
+                gaps.push(item);
+            }
+        } else if section == 2 {
+            match parse_next_entry(trimmed) {
+                Some(nt) => next.push(nt),
+                None => {}
+            }
+        }
+    }
+    ParsedVerdict { verdict, gaps, next, final_answer }
+}
+
+// ---------------------------------------------------------------- next seats
+
+struct Job {
+    provider: String,
+    name: String,
+}
+
+fn select_next(
+    jobs: &Vec<Job>,
+    selected: &Vec<(usize, bool)>,
+    next_tasks: &Vec<NextTask>,
+    gaps: &Vec<String>,
+) -> (Vec<usize>, Vec<(String, String)>) {
+    let mut picked: Vec<usize> = Vec::new();
+    let mut tasks: Vec<(String, String)> = Vec::new();
+    for nt in next_tasks {
+        let mut found: Option<usize> = None;
+        let mut idx = 0usize;
+        while idx < jobs.len() {
+            if jobs[idx].provider.eq_ignore_ascii_case(nt.seat.as_str())
+                || jobs[idx].name.eq_ignore_ascii_case(nt.seat.as_str())
+            {
+                found = Some(idx);
+                break;
+            }
+            idx += 1;
+        }
+        match found {
+            Some(j) => {
+                if !picked.contains(&j) {
+                    picked.push(j);
+                }
+                let key = jobs[j].provider.to_ascii_lowercase();
+                let mut merged = false;
+                let mut ti = 0usize;
+                while ti < tasks.len() {
+                    if tasks[ti].0 == key {
+                        if !tasks[ti].1.contains(nt.task.as_str()) {
+                            tasks[ti].1.push_str("; ");
+                            tasks[ti].1.push_str(nt.task.as_str());
+                        }
+                        merged = true;
+                        break;
+                    }
+                    ti += 1;
+                }
+                if !merged {
+                    tasks.push((key, nt.task.clone()));
+                }
+            }
+            None => {}
+        }
+    }
+    if picked.is_empty() {
+        // NEXT named no usable seat: fall back to the ok seats of the previous round (max 2).
+        let mut taken = 0usize;
+        let mut k = 0usize;
+        while k < selected.len() && taken < 2 {
+            if selected[k].1 {
+                let j = selected[k].0;
+                if !picked.contains(&j) {
+                    picked.push(j);
+                }
+                taken += 1;
+            }
+            k += 1;
+        }
+        if !picked.is_empty() && !gaps.is_empty() {
+            let gap_task = gaps[0].clone();
+            let mut pi = 0usize;
+            while pi < picked.len() {
+                let j = picked[pi];
+                pi += 1;
+                let key = jobs[j].provider.to_ascii_lowercase();
+                let mut have = false;
+                let mut ti = 0usize;
+                while ti < tasks.len() {
+                    if tasks[ti].0 == key {
+                        have = true;
+                    }
+                    ti += 1;
+                }
+                if !have {
+                    tasks.push((key, gap_task.clone()));
+                }
+            }
+        }
+    }
+    (picked, tasks)
+}
+
+// ---------------------------------------------------------------- hex codec
+
+fn hex_digit(v: u8) -> char {
+    if v < 10 {
+        (b'0' + v) as char
+    } else {
+        (b'a' + (v - 10)) as char
+    }
+}
+
+fn hex(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        out.push(hex_digit(b >> 4));
+        out.push(hex_digit(b & 15));
+    }
+    out
+}
+
+fn nibble(c: u8) -> Option<u8> {
+    if c >= b'0' && c <= b'9' {
+        Some(c - b'0')
+    } else if c >= b'a' && c <= b'f' {
+        Some(c - b'a' + 10)
+    } else {
+        None
+    }
+}
+
+fn unhex(s: &str) -> Result<String, &'static str> {
+    let b = s.as_bytes();
+    if b.len() % 2 != 0 {
+        return Err("bad_hex");
+    }
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        let hi = match nibble(b[i]) {
+            Some(v) => v,
+            None => return Err("bad_hex"),
+        };
+        let lo = match nibble(b[i + 1]) {
+            Some(v) => v,
+            None => return Err("bad_hex"),
+        };
+        let v = (hi << 4) | lo;
+        if v >= 128 {
+            return Err("bad_utf8");
+        }
+        out.push(v as char);
+        i += 2;
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- wire
+
+fn split_tabs(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for c in s.chars() {
+        if c == '\t' {
+            out.push(cur);
+            cur = String::new();
+        } else {
+            cur.push(c);
+        }
+    }
+    out.push(cur);
+    out
+}
+
+fn parse_flag(s: &str) -> Result<bool, &'static str> {
+    if s == "0" {
+        Ok(false)
+    } else if s == "1" {
+        Ok(true)
+    } else {
+        Err("bad_flag")
+    }
+}
+
+fn parse_u64(s: &str) -> Result<u64, &'static str> {
+    if s.is_empty() {
+        return Err("bad_number");
+    }
+    let max_div10: u64 = 1844674407370955161;
+    let mut v: u64 = 0;
+    for c in s.chars() {
+        if !c.is_ascii_digit() {
+            return Err("bad_number");
+        }
+        let d = (c as u8 - b'0') as u64;
+        if v > max_div10 || (v == max_div10 && d > 5) {
+            return Err("bad_number");
+        }
+        v = v * 10 + d;
+    }
+    Ok(v)
+}
+
+fn parse_status(s: &str) -> Result<Option<u16>, &'static str> {
+    if s == "none" {
+        return Ok(None);
+    }
+    match parse_u64(s) {
+        Ok(v) => {
+            if v <= 65535 {
+                Ok(Some(v as u16))
+            } else {
+                Err("bad_status")
+            }
+        }
+        Err(_) => Err("bad_status"),
+    }
+}
+
+fn parse_verdict_word(s: &str) -> Result<Option<String>, &'static str> {
+    if s == "none" {
+        Ok(None)
+    } else if s == "done" {
+        Ok(Some("done".to_string()))
+    } else if s == "continue" {
+        Ok(Some("continue".to_string()))
+    } else {
+        Err("bad_verdict")
+    }
+}
+
+fn decode_pairs(s: &str, err: &'static str) -> Result<Vec<(String, String)>, &'static str> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    if s.is_empty() {
+        return Ok(out);
+    }
+    for item in s.split(',') {
+        let (a, b) = match item.split_once('=') {
+            Some(p) => p,
+            None => return Err(err),
+        };
+        let a_s = match unhex(a) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let b_s = match unhex(b) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        out.push((a_s, b_s));
+    }
+    Ok(out)
+}
+
+fn decode_hex_list(s: &str) -> Result<Vec<String>, &'static str> {
+    let mut out: Vec<String> = Vec::new();
+    if s.is_empty() {
+        return Ok(out);
+    }
+    for item in s.split(',') {
+        match unhex(item) {
+            Ok(v) => out.push(v),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+fn handle(line: &str) -> String {
+    let fields = split_tabs(line);
+    if fields.len() < 2 || fields[0] != "FC1" {
+        return String::from("ERR bad_header\n");
+    }
+    let cmd = fields[1].as_str();
+    if cmd == "retryable" {
+        if fields.len() != 4 {
+            return String::from("ERR bad_arity\n");
+        }
+        let ok = match parse_flag(fields[2].as_str()) {
+            Ok(v) => v,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let status = match parse_status(fields[3].as_str()) {
+            Ok(v) => v,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        return format!("{}\n", if retryable(ok, status) { 1 } else { 0 });
+    }
+    if cmd == "next_model" {
+        if fields.len() != 7 {
+            return String::from("ERR bad_arity\n");
+        }
+        let index = match parse_u64(fields[2].as_str()) {
+            Ok(v) => v as usize,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let models_len = match parse_u64(fields[3].as_str()) {
+            Ok(v) => v as usize,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let max_attempts = match parse_u64(fields[4].as_str()) {
+            Ok(v) => v as usize,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let has_last = match parse_flag(fields[5].as_str()) {
+            Ok(v) => v,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let remaining_ms = match parse_u64(fields[6].as_str()) {
+            Ok(v) => v,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let go = next_model(index, models_len, max_attempts, has_last, remaining_ms);
+        return format!("{}\n", if go { "try" } else { "stop" });
+    }
+    if cmd == "stop" {
+        if fields.len() != 11 {
+            return String::from("ERR bad_arity\n");
+        }
+        let until_done = match parse_flag(fields[2].as_str()) {
+            Ok(v) => v,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let any_ok = match parse_flag(fields[3].as_str()) {
+            Ok(v) => v,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let chair_ok = match parse_flag(fields[4].as_str()) {
+            Ok(v) => v,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let verdict = match parse_verdict_word(fields[5].as_str()) {
+            Ok(v) => v,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let deadline_expired = match parse_flag(fields[6].as_str()) {
+            Ok(v) => v,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let round = match parse_u64(fields[7].as_str()) {
+            Ok(v) => v as usize,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let rounds_limit = match parse_u64(fields[8].as_str()) {
+            Ok(v) => v as usize,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let running_tokens = match parse_u64(fields[9].as_str()) {
+            Ok(v) => v,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let budget_tokens = match parse_u64(fields[10].as_str()) {
+            Ok(v) => v,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let reason = stop_reason(
+            until_done,
+            any_ok,
+            chair_ok,
+            verdict.as_deref(),
+            deadline_expired,
+            round,
+            rounds_limit,
+            running_tokens,
+            budget_tokens,
+        );
+        return format!("{reason}\n");
+    }
+    if cmd == "verdict" {
+        if fields.len() != 3 {
+            return String::from("ERR bad_arity\n");
+        }
+        let answer = match unhex(fields[2].as_str()) {
+            Ok(v) => v,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let pv = parse_verdict(answer.as_str());
+        let v = match &pv.verdict {
+            Some(s) => s.as_str(),
+            None => "none",
+        };
+        let mut gaps_hex: Vec<String> = Vec::new();
+        for g in &pv.gaps {
+            gaps_hex.push(hex(g.as_str()));
+        }
+        let mut next_hex: Vec<String> = Vec::new();
+        for n in &pv.next {
+            next_hex.push(format!("{}={}", hex(n.seat.as_str()), hex(n.task.as_str())));
+        }
+        return format!("{}\t{}\t{}\t{}\n", v, hex(pv.final_answer.as_str()), gaps_hex.join(","), next_hex.join(","));
+    }
+    if cmd == "select" {
+        if fields.len() != 6 {
+            return String::from("ERR bad_arity\n");
+        }
+        let seat_pairs = match decode_pairs(fields[2].as_str(), "bad_seats") {
+            Ok(v) => v,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let mut jobs: Vec<Job> = Vec::new();
+        for (provider, name) in seat_pairs {
+            jobs.push(Job { provider, name });
+        }
+        let mut selected: Vec<(usize, bool)> = Vec::new();
+        if !fields[3].is_empty() {
+            for item in fields[3].split(',') {
+                let (idx_s, ok_s) = match item.split_once(':') {
+                    Some(p) => p,
+                    None => return String::from("ERR bad_selected\n"),
+                };
+                let idx = match parse_u64(idx_s) {
+                    Ok(v) => v as usize,
+                    Err(_) => return String::from("ERR bad_selected\n"),
+                };
+                let ok = match parse_flag(ok_s) {
+                    Ok(v) => v,
+                    Err(_) => return String::from("ERR bad_selected\n"),
+                };
+                selected.push((idx, ok));
+            }
+        }
+        let mut si = 0usize;
+        while si < selected.len() {
+            if selected[si].0 >= jobs.len() {
+                return String::from("ERR bad_selected\n");
+            }
+            si += 1;
+        }
+        let next_pairs = match decode_pairs(fields[4].as_str(), "bad_next") {
+            Ok(v) => v,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let mut next_tasks: Vec<NextTask> = Vec::new();
+        for (seat, task) in next_pairs {
+            next_tasks.push(NextTask { seat, task });
+        }
+        let gaps = match decode_hex_list(fields[5].as_str()) {
+            Ok(v) => v,
+            Err(e) => return format!("ERR {e}\n"),
+        };
+        let (picked, tasks) = select_next(&jobs, &selected, &next_tasks, &gaps);
+        let mut picked_s: Vec<String> = Vec::new();
+        for idx in &picked {
+            picked_s.push(format!("{idx}"));
+        }
+        let mut tasks_s: Vec<String> = Vec::new();
+        for (k, t) in &tasks {
+            tasks_s.push(format!("{}={}", hex(k.as_str()), hex(t.as_str())));
+        }
+        return format!("picked={}\ttasks={}\n", picked_s.join(","), tasks_s.join(","));
+    }
+    String::from("ERR bad_command\n")
+}
+
+fn respond_bytes(buf: &Vec<u8>) -> String {
+    if buf.len() > MAX_INPUT {
+        return String::from("ERR too_large\n");
+    }
+    let mut non_ascii = false;
+    let mut i = 0usize;
+    while i < buf.len() {
+        if buf[i] >= 128 {
+            non_ascii = true;
+        }
+        i += 1;
+    }
+    if non_ascii {
+        return String::from("ERR non_ascii\n");
+    }
+    let mut s = String::new();
+    let mut j = 0usize;
+    while j < buf.len() {
+        s.push(buf[j] as char);
+        j += 1;
+    }
+    match s.strip_suffix('\n') {
+        None => String::from("ERR bad_line\n"),
+        Some(body) => {
+            if body.contains('\n') {
+                return String::from("ERR trailing_data\n");
+            }
+            handle(body)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- entry
+
+fn main() -> io::Result<ExitCode> {
+    let mut buf: Vec<u8> = Vec::new();
+    io::stdin().take((MAX_INPUT + 1) as u64).read_to_end(&mut buf)?;
+    let response = respond_bytes(&buf);
+    let mut out = io::stdout();
+    out.write_all(response.as_bytes())?;
+    out.flush()?;
+    Ok(ExitCode::SUCCESS)
+}

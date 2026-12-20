@@ -1,5 +1,7 @@
 /target
 /attic
+/rattle/build
+/rattle/twin/target
 *.tmp
 .env
 .env.*

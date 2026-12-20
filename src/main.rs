@@ -5,6 +5,8 @@ mod council;
 mod date;
 mod envfile;
 mod model;
+#[path = "../rattle/twin/src/policy.rs"]
+mod policy;
 mod seats;
 mod server;
 mod state;
