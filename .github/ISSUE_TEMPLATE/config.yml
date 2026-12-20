@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security vulnerability
-    url: https://github.com/Hermes-cli-rs/free-council-rs/security/advisories/new
+    url: https://github.com/Lobotomy-Labs/free-council-rs/security/advisories/new
     about: Report key handling, token gate or header issues privately.
   - name: User manual
-    url: https://github.com/Hermes-cli-rs/free-council-rs/blob/main/docs/MANUAL.md
+    url: https://github.com/Lobotomy-Labs/free-council-rs/blob/main/docs/MANUAL.md
     about: Commands, routes, receipts and troubleshooting.

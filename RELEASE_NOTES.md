@@ -39,7 +39,7 @@ a parallel council over the free seats.
 Install (Linux x86_64):
 
 ```sh
-curl -fsSL https://github.com/Hermes-cli-rs/free-council-rs/releases/download/v0.1.0/free-council-v0.1.0-x86_64-linux -o free-council
+curl -fsSL https://github.com/Lobotomy-Labs/free-council-rs/releases/download/v0.1.0/free-council-v0.1.0-x86_64-linux -o free-council
 chmod +x free-council && mv free-council ~/.local/bin/
 # or from a checkout:
 ./install.sh
